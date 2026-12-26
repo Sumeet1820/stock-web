@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>📈 Stock Analyzer Pro</title>
 <link rel="stylesheet" href="/static/css/style.css?v=2025b">
+<link rel="stylesheet" href="/static/css/dashboard.css?v=2">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 </head>
 <body>
@@ -12,7 +13,7 @@
 <!-- ═══════════════════ SIDEBAR ═══════════════════ -->
 <div class="sidebar" id="sidebar">
   <div class="sidebar-logo">
-    <span class="logo-icon">📈</span>
+    <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#3267ea"/><path d="M7 25L15 15L20 20L29 9M21 9H29V17" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="27" cy="26" r="3" fill="#63F3CB"/></svg>
     <span class="logo-text">StockPro</span>
   </div>
 
@@ -50,14 +51,14 @@
 
   <!-- TOP BAR -->
   <div class="topbar">
-    <button class="menu-toggle" onclick="toggleSidebar()">☰</button>
+    <button aria-label="Menu" class="menu-toggle" onclick="toggleSidebar()">☰</button>
     <div class="search-wrap">
-      <input type="text" id="search-input" placeholder="🔍  Stock search karo... (RELIANCE, TCS, INFY)"
+      <input type="text" id="search-input" aria-label="Stock search" placeholder="Search stocks…"
              oninput="onSearchInput()" onkeydown="onSearchKey(event)" autocomplete="off">
       <div class="search-dropdown" id="search-dropdown"></div>
     </div>
     <div class="topbar-right">
-      <div class="market-badge" id="market-status">● Loading</div>
+      <div class="market-badge" id="market-status" title="Regular weekday hours only. Holidays and special sessions excluded from this estimate.">● Loading</div>
     </div>
   </div>
 
@@ -67,13 +68,14 @@
     <!-- ── HOME PAGE ── -->
     <div class="page active" id="page-home">
       <div class="page-header">
-        <h2>🏠 Dashboard</h2>
-        <span class="page-sub">Market overview & quick analysis</span>
+        <h2>Market overview</h2>
+        <span id="snapshot-time" class="page-sub" aria-live="polite"></span>
+        <button class="dash-action" onclick="refreshOverview()">↻ Refresh</button>
       </div>
 
       <!-- Quick access -->
       <div class="quick-chips">
-        <span class="chip-label">Quick:</span>
+        <span class="chip-label">Quick search</span>
         <button class="chip" onclick="quickLoad('RELIANCE')">RELIANCE</button>
         <button class="chip" onclick="quickLoad('TCS')">TCS</button>
         <button class="chip" onclick="quickLoad('HDFCBANK')">HDFCBANK</button>
@@ -91,11 +93,11 @@
 
       <!-- Home tabs: Trade Log + Heatmap categories -->
       <div class="analysis-tabs" id="home-tabs">
-        <button class="atab active" onclick="switchHomeTab('tradelog',this)">📒 Trade Log</button>
-        <button class="atab" onclick="switchHomeTab('broad',this)">📊 Broad Market</button>
-        <button class="atab" onclick="switchHomeTab('sectoral',this)">🏭 Sectoral</button>
-        <button class="atab" onclick="switchHomeTab('thematic',this)">🎯 Thematic</button>
-        <button class="atab" onclick="switchHomeTab('strategy',this)">⚙️ Strategy</button>
+        <button class="atab active" data-tab="broad" onclick="switchHomeTab('broad')">Broad market</button>
+        <button class="atab" data-tab="tradelog" onclick="switchHomeTab('tradelog')">Trade log</button>
+        <button class="atab" data-tab="sectoral" onclick="switchHomeTab('sectoral')">Sectoral</button>
+        <button class="atab" data-tab="thematic" onclick="switchHomeTab('thematic')">Thematic</button>
+        <button class="atab" data-tab="strategy" onclick="switchHomeTab('strategy')">Strategy</button>
       </div>
       <div id="home-tab-content">
         <div class="loading-box">⏳ Loading...</div>
@@ -475,7 +477,8 @@
   </div>
 </div>
 <script src="/static/js/events.js"></script>
-<script src="/static/js/app.js?v=2025i"></script>
+<script src="/static/js/portfolio.js?v=2"></script>
+<script src="/static/js/app.js?v=dashboard2"></script>
 <script src="/static/js/intraday.js?v=2025i"></script>
 <script src="/static/js/sectors.js"></script>
 </body>

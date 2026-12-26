@@ -1,0 +1,148 @@
+/* Stock Analyzer Pro · login and market workspace */
+:root {
+  --bg:#080f1c; --card:#101b2e; --card2:#0b1526; --border:#25354c;
+  --text:#edf4ff; --subtext:#a3b4cd; --accent:#86b2ff;
+  --green:#52e2bb; --red:#ff8195;
+}
+.access,.access * {box-sizing:border-box;margin:0}
+.access, .main-wrap, .sidebar {font-family:Inter,system-ui,sans-serif}
+.access {min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px;
+  background:radial-gradient(ellipse at 24% 36%,#11284c,transparent 60%),var(--bg);color:var(--text)}
+.access-panel {display:grid;grid-template-columns:1.1fr 1fr;width:min(960px,100%);border:1px solid #293c57;
+  background:var(--card2);border-radius:24px;overflow:hidden;box-shadow:0 28px 80px #0004}
+.access .intro,.access .card {padding:clamp(30px,4vw,58px)}
+.access .intro {background:linear-gradient(140deg,#182f58,#101f37 85%);display:flex;flex-direction:column}
+.access .wordmark {display:flex;align-items:center;gap:12px;font-size:19px;font-weight:750;letter-spacing:-.5px}
+.access h1 {font-size:clamp(30px,3.1vw,43px);line-height:1.15;letter-spacing:-1.6px;margin:54px 0 16px}
+.access em {font-style:normal;color:#72e8c8}
+.access p {font-size:15px;color:#b2c3dc;line-height:1.6;max-width:360px}
+.access figure {margin-top:auto;padding-top:28px}
+.access figure svg {width:100%;display:block}
+.access figcaption {font-size:11px;color:var(--subtext)}
+.access .card {align-self:center}
+.access h2 {font-size:28px;letter-spacing:-.8px;margin-bottom:5px}
+.access form {margin-top:28px}
+.access .form-group {margin-bottom:18px}
+.access label {display:block;margin-bottom:8px;font-size:14px;font-weight:550}
+.access input,.access .btn {width:100%;padding:14px;border-radius:10px;font:inherit}
+.access input {border:1px solid #34445e;background:#101d32;color:white}
+.access input::placeholder,.search-wrap input::placeholder {color:#91a4be}
+.access .btn {border:0;background:#3464df;color:white;cursor:pointer;font-weight:650;margin-top:6px}
+.access .btn:hover {background:#305ac5}
+.access .btn:disabled {opacity:.7}
+.access .password-wrap {position:relative}
+.access #password {padding-right:68px}
+.access .toggle-pwd {position:absolute;right:0;top:0;height:100%;padding:0 14px;background:none;border:none;cursor:pointer;color:var(--accent)}
+.access .error-msg,.access .success-msg {display:none;margin-top:12px;color:var(--red);font-size:14px}
+.access .success-msg {color:var(--green)}
+.access .divider {border:0;border-top:1px solid var(--border);margin:24px 0 18px}
+.access .switch-link {font-size:14px;color:var(--subtext);text-align:center}
+.access a {color:var(--accent);font-weight:600}
+.access :focus-visible,.main-wrap button:focus-visible,.sidebar button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:760px){
+  .access {padding:16px}
+  .access-panel {max-width:460px;display:block;border-radius:18px}
+  .access .intro {padding:20px 22px}
+  .access .card {padding:26px 22px}
+  .access .intro h1,.access figure,.access .intro p {display:none}
+  .access .wordmark {font-size:17px}
+}
+.main-wrap,.page-content,.search-wrap {min-width:0}
+.sidebar .logo-text {color:var(--text);letter-spacing:-.5px}
+.sidebar-nav {overflow-y:auto}
+.topbar-right,.dash-head,.map-head,.breadth>div,.map-line,.book-grid {display:flex;align-items:center}
+.topbar-right {gap:8px}
+#page-home {margin:0 auto;max-width:1440px;font-variant-numeric:tabular-nums}
+#page-home .page-header {gap:10px;margin:6px 0 18px}
+#page-home h2 {margin-right:auto;letter-spacing:-.7px;font-size:25px}
+#page-home h3 {font-size:17px;letter-spacing:-.3px}
+.dash-action,.sym-link {border:none;cursor:pointer;font-weight:600;background:none;color:var(--accent)}
+.dash-action {background:var(--card);border:1px solid #334861;border-radius:8px;padding:9px 14px}
+.dash-action:hover,.index-card:hover {border-color:var(--accent)}
+.quick-chips {overflow:auto;flex-wrap:nowrap;white-space:nowrap;padding-bottom:4px}
+.quick-chips .chip {font-size:11px;color:#c2d3ec;border-radius:6px}
+.quick-chips .chip:hover {background:#1c3353}
+.indices-strip {gap:12px;margin-bottom:16px}
+#indices-strip .index-card {flex:1 0 148px;display:grid;text-align:left;gap:4px;border-radius:13px;
+  padding:15px 16px;color:var(--text);background:linear-gradient(115deg,#152641,#101c2f)}
+#indices-strip .idx-val {font-size:19px;letter-spacing:-.35px}
+.idx-name {font-weight:650;letter-spacing:.4px}
+.rise {color:var(--green)}
+.fall {color:var(--red)}
+#home-tabs {margin-bottom:16px}
+#home-tabs button {padding:12px 16px;min-height:44px}
+.map-card,.table-scroll,.book-grid {border-radius:14px;border:1px solid var(--border);background:var(--card);overflow:hidden}
+.dash-head,.map-head,.breadth>div {justify-content:space-between;gap:12px}
+.dash-head {margin:18px 0 12px}
+.map-head {padding:22px;flex-wrap:wrap}
+.map-head p,.book-note,.trade-log-empty p {font-size:13px;line-height:1.5;color:var(--subtext);margin-top:6px}
+.breadth {min-width:245px;font-size:13px;color:var(--subtext)}
+.breadth .breadth-bar {height:6px;background:#62728b;border-radius:4px;overflow:hidden;margin-top:9px;gap:0}
+.breadth-bar i {height:100%;background:var(--green)}
+.breadth-bar i+i {background:var(--red)}
+.map-line {display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 1.6fr .8fr;width:100%;border:none;background:none;
+  border-top:1px solid var(--border);font:inherit;color:inherit;text-align:right;padding:15px 22px;gap:18px}
+.map-line strong {font-weight:600}
+.map-line>:first-child {text-align:left;overflow-wrap:anywhere}
+.map-line .bar-space {text-align:center;position:relative}
+button.map-line {cursor:pointer}
+button.map-line:hover {background:#182940}
+button.map-line .bar-space {height:8px;background:#213149;border-radius:3px}
+.bar-space i {position:absolute;height:100%;top:0;background:currentColor;border-radius:2px}
+button.map-line .bar-space:after {content:'';position:absolute;left:50%;height:16px;top:-4px;border-left:1px solid #7384a1}
+.map-label,.book-grid small {color:var(--subtext);font-size:11px;text-transform:uppercase;letter-spacing:.6px}
+.map-label {background:var(--card2);padding-block:11px}
+.book-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--border);align-items:stretch}
+.book-grid div {padding:16px 18px;background:var(--card)}
+.book-grid strong {display:block;font-size:20px;margin-top:6px;overflow-wrap:anywhere}
+.book-note {margin:10px 0 16px}
+.book-note[role=status] {color:#ffcf85}
+.table-scroll {overflow:auto}
+.table-scroll .trade-log-table :is(th,td) {padding:12px 14px;text-align:right}
+.table-scroll .trade-log-table :is(th,td):first-child {text-align:left}
+.book-history summary {padding:12px 0;cursor:pointer;font-weight:600}
+.trade-log-empty p {margin-bottom:18px}
+@media(max-width:760px) {
+  .topbar #user-badge span,.topbar #market-status,.map-line .bar-space {display:none}
+  .topbar #user-badge {margin-right:0!important}
+  #page-home h2 {font-size:20px}
+  #snapshot-time {order:3;flex-basis:100%;font-size:11px}
+  .map-line {grid-template-columns:1.45fr .95fr .8fr;gap:6px;font-size:12px;padding:13px 12px}
+  .map-label {font-size:10px}
+  .map-head {padding:16px 12px;gap:18px}
+  .breadth {width:100%;min-width:0;font-size:12px}
+  .book-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .book-grid div {padding:12px}
+  .book-grid strong {font-size:16px}
+  .book-grid small {font-size:10px}
+  #home-tabs button {padding:10px}
+  #indices-strip .index-card {flex-basis:137px;padding:12px}
+  #indices-strip .idx-val {font-size:17px}
+  .search-wrap input {font-size:16px}
+}
+/* Stack figures on phones. Keep the header cells available to screen readers. */
+@media (max-width:700px) {
+  #tl-subtab-content .table-scroll thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  #tl-subtab-content .table-scroll :is(table,tbody) {display:block}
+  #tl-subtab-content .table-scroll tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:8px 4px;position:relative}
+  #tl-subtab-content .table-scroll tr+tr {border-top:1px solid var(--border)}
+  #tl-subtab-content .table-scroll td {padding:7px 10px;white-space:normal;text-align:left;overflow-wrap:anywhere;border:none}
+  #tl-subtab-content .table-scroll td:not(:first-child):before {content:attr(data-label);display:block;color:var(--subtext);font-size:11px;margin-bottom:3px}
+  #tl-subtab-content .table-scroll td:first-child {grid-column:1/-1}
+  #tl-subtab-content .sym-link {font-size:15px;max-width:85%;overflow-wrap:anywhere;text-align:left}
+  #tl-subtab-content .book-history td:last-child {position:absolute;right:0;top:0;padding:0}
+  #tl-subtab-content .del-btn {width:44px;height:44px}
+  #user-badge a {display:flex;min-height:32px;align-items:center}
+}
+.map-head .breadth {margin-left:auto}
+.as-tiles {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,45%),1fr));gap:6px;padding:0 12px 12px}
+.as-tiles .map-label,.as-tiles .bar-space {display:none}
+.as-tiles button.map-line {background:var(--tile);color:white;display:flex;align-items:center;justify-content:center;flex-direction:column;
+  border-radius:9px;border:1px solid transparent;padding:15px 8px;gap:6px;font-size:13px}
+.as-tiles button.map-line:hover {border-color:white}
+.as-tiles button.map-line strong {text-align:center;color:white}
+@media(max-width:760px) {
+  .map-head .breadth {order:3}
+  .map-head>div:first-child {flex:1}
+  .map-head p {font-size:12px}
+}

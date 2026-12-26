@@ -12,3 +12,9 @@ userdata_*.json
 users.json
 nse_oc_cookies.json
 screener_cookies.json
+.env
+.env.*
+!.env.example
+.stock-analyzer-pro/
+instance/
+ipo_cache.json

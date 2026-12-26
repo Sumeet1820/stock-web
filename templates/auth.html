@@ -4,161 +4,73 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>📈 Stock Analyzer Pro — {{ 'Login' if mode == 'login' else 'Register' }}</title>
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: #060912;
-    color: #F0F4FF;
-    font-family: 'Segoe UI', Arial, sans-serif;
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 20px;
-  }
-  .card {
-    background: #11162C;
-    border: 1px solid #1C2240;
-    border-radius: 20px;
-    padding: 40px 36px;
-    width: 100%;
-    max-width: 420px;
-    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
-  }
-  .logo { text-align: center; margin-bottom: 28px; }
-  .logo-icon { font-size: 44px; }
-  .logo-title { font-size: 22px; font-weight: 800; color: #4D8EFF; margin-top: 8px; }
-  .logo-sub { font-size: 13px; color: #8B92B8; margin-top: 4px; }
-
-  h2 { font-size: 18px; font-weight: 700; margin-bottom: 24px; text-align: center; }
-
-  .form-group { margin-bottom: 16px; }
-  label { display: block; font-size: 12px; color: #8B92B8; margin-bottom: 6px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
-  input {
-    width: 100%;
-    background: #0C1121;
-    border: 1px solid #1C2240;
-    color: #F0F4FF;
-    padding: 12px 16px;
-    border-radius: 8px;
-    font-size: 15px;
-    outline: none;
-    transition: border-color 0.2s;
-  }
-  input:focus { border-color: #4D8EFF; }
-  input::placeholder { color: #3A4060; }
-
-  .btn {
-    width: 100%;
-    background: #4D8EFF;
-    border: none;
-    color: white;
-    padding: 13px;
-    border-radius: 8px;
-    font-size: 15px;
-    font-weight: 700;
-    cursor: pointer;
-    margin-top: 8px;
-    transition: background 0.2s;
-  }
-  .btn:hover { background: #3A7AFF; }
-  .btn:disabled { background: #1C2240; color: #8B92B8; cursor: not-allowed; }
-
-  .error-msg {
-    background: rgba(255,61,92,0.1);
-    border: 1px solid rgba(255,61,92,0.3);
-    color: #FF3D5C;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    margin-bottom: 16px;
-    display: none;
-  }
-  .success-msg {
-    background: rgba(0,230,168,0.1);
-    border: 1px solid rgba(0,230,168,0.3);
-    color: #00E6A8;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 13px;
-    margin-bottom: 16px;
-    display: none;
-  }
-
-  .switch-link {
-    text-align: center;
-    margin-top: 20px;
-    font-size: 13px;
-    color: #8B92B8;
-  }
-  .switch-link a { color: #4D8EFF; text-decoration: none; font-weight: 600; }
-  .switch-link a:hover { text-decoration: underline; }
-
-  .divider {
-    border: none;
-    border-top: 1px solid #1C2240;
-    margin: 20px 0;
-  }
-
-  .password-wrap { position: relative; }
-  .toggle-pwd {
-    position: absolute;
-    right: 12px;
-    top: 50%;
-    transform: translateY(-50%);
-    background: none;
-    border: none;
-    color: #8B92B8;
-    cursor: pointer;
-    font-size: 16px;
-    padding: 4px;
-  }
-  .toggle-pwd:hover { color: #4D8EFF; }
-
-  @media (max-width: 480px) {
-    .card { padding: 28px 20px; }
-  }
-</style>
+<link rel="stylesheet" href="/static/css/dashboard.css?v=2">
 </head>
-<body>
-
-<div class="card">
-  <div class="logo">
-    <div class="logo-icon">📈</div>
-    <div class="logo-title">Stock Analyzer Pro</div>
-    <div class="logo-sub">NSE Live • Technical Analysis • Portfolio Tracker</div>
-  </div>
-
-  <h2>{{ '🔐 Login karo' if mode == 'login' else '📝 Account banao' }}</h2>
-
-  <div class="error-msg"   id="err-msg"></div>
-  <div class="success-msg" id="ok-msg"></div>
+<body class="access">
+<main class="access-panel">
+  <section class="intro">
+    <div class="wordmark"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#3267ea"/><path d="M7 25L15 15L20 20L29 9M21 9H29V17" fill="none" stroke="white" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><circle cx="27" cy="26" r="3" fill="#63F3CB"/></svg>Stock Analyzer Pro</div>
+    <h1>Market dekho.<br><em>Trades track karo.</em></h1>
+    <p>NSE stocks search karo, watchlist banao aur apne trades ka profit aur loss samjho.</p>
+    <figure>
+      <svg viewBox="0 0 384 140" aria-hidden="true">
+        <path d="M0 20H384M0 50H384M0 80H384M0 110H384" stroke="#324661" stroke-dasharray="3 4"/>
+        <path d="M12 93V121" stroke="#52e2bb"/><rect x="8" y="100" width="8" height="14" rx="1.5" fill="#52e2bb"/>
+        <path d="M30 93V117" stroke="#ff8195"/><rect x="26" y="100" width="8" height="10" rx="1.5" fill="#ff8195"/>
+        <path d="M48 87V117" stroke="#52e2bb"/><rect x="44" y="94" width="8" height="16" rx="1.5" fill="#52e2bb"/>
+        <path d="M66 65V101" stroke="#52e2bb"/><rect x="62" y="72" width="8" height="22" rx="1.5" fill="#52e2bb"/>
+        <path d="M84 65V89" stroke="#ff8195"/><rect x="80" y="72" width="8" height="10" rx="1.5" fill="#ff8195"/>
+        <path d="M102 61V89" stroke="#52e2bb"/><rect x="98" y="68" width="8" height="14" rx="1.5" fill="#52e2bb"/>
+        <path d="M120 55V75" stroke="#52e2bb"/><rect x="116" y="62" width="8" height="6" rx="1.5" fill="#52e2bb"/>
+        <path d="M138 55V82" stroke="#ff8195"/><rect x="134" y="62" width="8" height="13" rx="1.5" fill="#ff8195"/>
+        <path d="M156 68V98" stroke="#ff8195"/><rect x="152" y="75" width="8" height="16" rx="1.5" fill="#ff8195"/>
+        <path d="M174 79V98" stroke="#52e2bb"/><rect x="170" y="86" width="8" height="5" rx="1.5" fill="#52e2bb"/>
+        <path d="M192 79V109" stroke="#ff8195"/><rect x="188" y="86" width="8" height="16" rx="1.5" fill="#ff8195"/>
+        <path d="M210 73V109" stroke="#52e2bb"/><rect x="206" y="80" width="8" height="22" rx="1.5" fill="#52e2bb"/>
+        <path d="M228 57V87" stroke="#52e2bb"/><rect x="224" y="64" width="8" height="16" rx="1.5" fill="#52e2bb"/>
+        <path d="M246 57V77" stroke="#ff8195"/><rect x="242" y="64" width="8" height="6" rx="1.5" fill="#ff8195"/>
+        <path d="M264 40V77" stroke="#52e2bb"/><rect x="260" y="47" width="8" height="23" rx="1.5" fill="#52e2bb"/>
+        <path d="M282 40V57" stroke="#ff8195"/><rect x="278" y="47" width="8" height="3" rx="1.5" fill="#ff8195"/>
+        <path d="M300 29V57" stroke="#52e2bb"/><rect x="296" y="36" width="8" height="14" rx="1.5" fill="#52e2bb"/>
+        <path d="M318 19V43" stroke="#52e2bb"/><rect x="314" y="26" width="8" height="10" rx="1.5" fill="#52e2bb"/>
+        <path d="M336 19V47" stroke="#ff8195"/><rect x="332" y="26" width="8" height="14" rx="1.5" fill="#ff8195"/>
+        <path d="M354 27V47" stroke="#52e2bb"/><rect x="350" y="34" width="8" height="6" rx="1.5" fill="#52e2bb"/>
+        <path d="M372 9V41" stroke="#52e2bb"/><rect x="368" y="16" width="8" height="18" rx="1.5" fill="#52e2bb"/>
+      </svg>
+      <figcaption>Illustrative chart · Sample data</figcaption>
+    </figure>
+  </section>
+  <section class="card">
+  <h2>{{ 'Login karo' if mode == 'login' else 'Account banao' }}</h2>
+  <p>{{ 'Apni watchlist aur trades dekho.' if mode == 'login' else 'Apne stocks ek jagah track karo.' }}</p>
+  <div class="error-msg"   role="alert" id="err-msg"></div>
+  <div class="success-msg" role="status" id="ok-msg"></div>
 
   <form id="auth-form">
     {% if mode == 'register' %}
     <div class="form-group">
-      <label>Apna Naam</label>
-      <input type="text" id="name" placeholder="e.g. Sumeet Naik" autocomplete="name" required>
+      <label for="name">Apna Naam</label>
+      <input type="text" id="name" placeholder="Apna naam likho" autocomplete="name" required>
     </div>
     {% endif %}
 
     <div class="form-group">
-      <label>Email Address</label>
+      <label for="email">Email Address</label>
       <input type="email" id="email" placeholder="you@example.com" autocomplete="email" required>
     </div>
 
     <div class="form-group">
-      <label>Password</label>
+      <label for="password">Password</label>
       <div class="password-wrap">
         <input type="password" id="password"
                placeholder="{{ 'Apna password daalo' if mode == 'login' else 'Kam se kam 6 characters' }}"
                autocomplete="{{ 'current-password' if mode == 'login' else 'new-password' }}" required>
-        <button type="button" class="toggle-pwd" onclick="togglePwd()">👁</button>
+        <button type="button" class="toggle-pwd" onclick="togglePwd(this)" aria-controls="password" aria-pressed="false">Show</button>
       </div>
     </div>
 
     <button type="submit" class="btn" id="submit-btn">
-      {{ '🔐 Login' if mode == 'login' else '✅ Account Banao' }}
+      {{ 'Login' if mode == 'login' else 'Account banao' }}
     </button>
   </form>
 
@@ -168,17 +80,20 @@
     {% if mode == 'login' %}
       Account nahi hai? <a href="/register">Register karo</a>
     {% else %}
-      Already account hai? <a href="/login">Login karo</a>
+      Pehle se account hai? <a href="/login">Login karo</a>
     {% endif %}
   </div>
-</div>
+  </section>
+</main>
 
 <script>
   const MODE = '{{ mode }}';
 
-  function togglePwd() {
+  function togglePwd(button) {
     const inp = document.getElementById('password');
     inp.type = inp.type === 'password' ? 'text' : 'password';
+    button.textContent = inp.type === 'password' ? 'Show' : 'Hide';
+    button.setAttribute('aria-pressed', String(inp.type === 'text'));
   }
 
   function showErr(msg) {
@@ -224,12 +139,12 @@
       } else {
         showErr(data.error || 'Kuch galat hua, dobara try karo');
         btn.disabled = false;
-        btn.textContent = MODE === 'login' ? '🔐 Login' : '✅ Account Banao';
+        btn.textContent = MODE === 'login' ? 'Login' : 'Account banao';
       }
     } catch(err) {
       showErr('Network error — server se connect nahi ho pa raha');
       btn.disabled = false;
-      btn.textContent = MODE === 'login' ? '🔐 Login' : '✅ Account Banao';
+      btn.textContent = MODE === 'login' ? 'Login' : 'Account banao';
     }
   });
 

@@ -11,7 +11,9 @@ let currentPriceChart = null;
 let searchTimer   = null;
 let rpIndicesLoaded = false;
 let ipoAllData    = [];
-let heatmapHistory = [];  // for index heatmap back navigation
+let activeHome = 'broad';
+let homeVersion = 0;
+let tileView = false;
 
 // ── User ID — identifies this user across devices ──
 let _userId = localStorage.getItem('user_id_v1') || '';
@@ -36,12 +38,15 @@ window.fetch = function(url, opts = {}) {
 // ── Init ───────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
   // Check login status first
-  setupAuth(() => {
+  setupAuth((homeTab = 'broad') => {
     updateClock();
     setInterval(updateClock, 60000);
     loadIndices();
-    migrateServerDataToLocal();
-    try { switchHomeTab('tradelog'); } catch(e) { console.error('switchHomeTab error:', e); }
+    const initialTrades = JSON.stringify(tradesGetAll());
+    migrateServerDataToLocal().then(() => {
+      if (initialTrades !== JSON.stringify(tradesGetAll())) refreshOpenTrades();
+    });
+    switchHomeTab(homeTab);
     try { loadRpIndices(); } catch(e) { console.error('loadRpIndices error:', e); }
   });
 });
@@ -78,8 +83,7 @@ async function setupAuth(callback) {
       } else if (hash.startsWith('home-')) {
         const tab = hash.replace('home-', '');
         if (homeTabs.includes(tab)) {
-          callback();
-          setTimeout(() => switchHomeTab(tab), 50);
+          callback(tab);
           return;
         }
       } else if (hash.startsWith('market-')) {
@@ -173,10 +177,10 @@ function updateClock() {
   document.getElementById('market-clock').textContent = `🕐 ${timeStr}`;
 
   const isWeekday = ist.getDay() > 0 && ist.getDay() < 6;
-  const isOpen    = isWeekday && (h > 9 || (h === 9 && m >= 15)) && h < 15;
+  const isOpen    = isWeekday && (h > 9 || (h === 9 && m >= 15)) && (h < 15 || (h === 15 && m < 30));
   const badge     = document.getElementById('market-status');
   if (badge) {
-    badge.textContent = isOpen ? '● Market Open' : '● Market Closed';
+    badge.textContent = isOpen ? '● Regular hours' : 'Outside regular hours';
     badge.style.color = isOpen ? 'var(--green)' : 'var(--red)';
     badge.style.background = isOpen ? 'rgba(0,230,168,0.1)' : 'rgba(255,61,92,0.1)';
   }
@@ -198,6 +202,7 @@ function showPage(page) {
     if (ov) ov.classList.remove('show');
   }
 
+  if (page === 'home')      switchHomeTab(activeHome);
   if (page === 'market')    loadMarket('gainers');
   if (page === 'screener')  initScreenerPage();
   if (page === 'watchlist') loadWatchlist();
@@ -219,14 +224,14 @@ function showPageOnly(page) {
   }
 }
 
-function switchHomeTab(tab, btn) {
-  document.querySelectorAll('#home-tabs .atab').forEach(b => b.classList.remove('active'));
-  if (btn) btn.classList.add('active');
-  else {
-    const btns = document.querySelectorAll('#home-tabs .atab');
-    const idx = ['tradelog','broad','sectoral','thematic','strategy'].indexOf(tab);
-    if (idx >= 0 && btns[idx]) btns[idx].classList.add('active');
-  }
+function switchHomeTab(tab) {
+  activeHome = tab;
+  ++homeVersion;
+  document.querySelectorAll('#home-tabs .atab').forEach(b => {
+    const selected = b.dataset.tab === tab;
+    b.classList.toggle('active', selected);
+    b.setAttribute('aria-pressed', String(selected));
+  });
   history.replaceState(null, '', '#home-' + tab);
   sessionStorage.setItem('prev_hash', 'home-' + tab); // for closeAnalysis restore
 
@@ -256,8 +261,7 @@ function toggleSidebar() {
 async function loadIndices() {
   try {
     // Use /api/indices which returns proper index data with categories
-    const res = await fetch('/api/indices');
-    const rows = await res.json();
+    const rows = await indicesSnapshot();
     const strip = document.getElementById('indices-strip');
     if (!rows || rows.error || !rows.length) {
       strip.innerHTML = '<div class="loading-strip">⚠️ Indices unavailable</div>';
@@ -272,18 +276,18 @@ async function loadIndices() {
     display = display.slice(0, 8);
 
     strip.innerHTML = display.map(r => {
-      const chg = parseFloat(r.chg) || 0;
-      const cls   = chg >= 0 ? 'idx-up' : 'idx-down';
-      const arrow = chg >= 0 ? '▲' : '▼';
-      let disp  = r.name.replace(/^NIFTY\s*/i,'').substring(0, 14);
-      if (/^\d+$/.test(disp)) disp = 'NIFTY ' + disp;
-      return `<div class="index-card" onclick="loadIndexStocksFromRp('${escHTML(r.name)}')">
-        <div class="idx-name">${escHTML(disp)}</div>
-        <div class="idx-val">${fmtNum(r.last)}</div>
-        <div class="idx-chg ${cls}">${arrow} ${Math.abs(chg).toFixed(2)}%</div>
-      </div>`;
+      const c = changeNumber(r);
+      return `<button class="index-card" data-index="${escHTML(r.name)}">
+        <span class="idx-name">${escHTML(r.name)}</span>
+        <strong class="idx-val">${r.last ? fmtNum(r.last) : '—'}</strong>
+        <span class="idx-chg ${c>0?'rise':c<0?'fall':''}">${c === null ? '—' : (c>0?'+':'')+c.toFixed(2)+'%'}</span>
+      </button>`;
     }).join('');
+    strip.querySelectorAll('button').forEach(b => b.onclick = () => loadIndexStocksFromRp(b.dataset.index));
+    document.getElementById('snapshot-time').textContent = 'Fetched ' +
+      new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Kolkata', hour:'2-digit',minute:'2-digit'}) + ' IST';
   } catch(e) {
+    document.getElementById('snapshot-time').textContent = 'Unavailable';
     document.getElementById('indices-strip').innerHTML = '<div class="loading-strip">⚠️ Index data load nahi hua</div>';
   }
 }
@@ -559,7 +563,7 @@ function renderAnalysis(data) {
 
 // ── Tab Switcher ───────────────────────────────
 function switchAtab(tab, btn) {
-  document.querySelectorAll('.atab').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('#panel-body .atab').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
 
   if (tab === 'technical') {
@@ -918,7 +922,7 @@ function tradesGetAll()      { return lsGet(_cacheKey('trades_v1'), {}); }
 function tradesGet(sym)      { return (tradesGetAll()[sym] || []); }
 function tradesAdd(sym, t)   { const all = tradesGetAll(); all[sym] = [t, ...(all[sym]||[])]; lsSet(_cacheKey('trades_v1'), all); _syncToServer(); }
 function tradesDel(sym, idx) { const all = tradesGetAll(); if(all[sym]) { all[sym].splice(idx,1); if(!all[sym].length) delete all[sym]; lsSet(_cacheKey('trades_v1'), all); _syncToServer(); } }
-function tradesFlat()        { const all = tradesGetAll(); const flat=[]; for(const [sym,ts] of Object.entries(all)) ts.forEach(t=>flat.push({...t,sym})); return flat.sort((a,b)=>(b.logged||'').localeCompare(a.logged||'')); }
+function tradesFlat()        { const all = tradesGetAll(); const flat=[]; for(const [sym,ts] of Object.entries(all)) ts.forEach((t,sourceIndex)=>flat.push({...t,sym,sourceIndex})); return flat.sort((a,b)=>(b.logged||'').localeCompare(a.logged||'')); }
 
 // Notes: { SYM: "note text" }
 function notesGet(sym)       { return lsGet(_cacheKey('notes_v1'), {})[sym] || ''; }
@@ -996,7 +1000,7 @@ function renderNotes() {
   <div class="trade-form">
     <div class="section-hdr" style="margin-top:0">💼 Trade Tracker</div>
     <div class="trade-row">
-      <input type="date" id="trade-date" value="${new Date().toISOString().split('T')[0]}">
+      <input type="date" id="trade-date" value="${tradeDateIST()}">
       <select id="trade-type">
         <option value="BUY">BUY</option>
         <option value="SELL">SELL</option>
@@ -1033,25 +1037,41 @@ function saveNote() {
   showToast('✅ Note saved!');
 }
 
+function tradeDateIST() {
+  return new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'});
+}
+
+function refreshOpenTrades() {
+  if (activeHome === 'tradelog' && window._tlSubTab !== 'alerts' &&
+      document.getElementById('tl-subtab-content')) renderTradeLog();
+}
+
 function addTrade() {
   const sym   = currentSym;
   const date  = document.getElementById('trade-date').value;
   const type  = document.getElementById('trade-type').value;
   const qty   = document.getElementById('trade-qty').value;
   const price = document.getElementById('trade-price').value;
-  if (!qty || !price) { showToast('⚠️ Qty aur Price fill karo', true); return; }
+  if (!date || date > tradeDateIST() || !Number.isSafeInteger(Number(qty)) || Number(qty) < 1 ||
+      !Number.isFinite(Number(price)) || Number(price) <= 0) {
+    showToast('Date check karo. Qty positive whole number aur price zero se zyada hona chahiye.', true);
+    return;
+  }
   tradesAdd(sym, {
     date, type,
-    qty:    parseInt(qty),
+    qty:    Number(qty),
     price:  parseFloat(price),
     logged: new Date().toISOString()
   });
+  refreshOpenTrades();
   showToast('✅ Trade added!');
   renderNotes();
 }
 
 function deleteTrade(idx) {
+  if (!confirm('Trade delete karein?')) return;
   tradesDel(currentSym, idx);
+  refreshOpenTrades();
   renderNotes();
 }
 
@@ -1187,151 +1207,103 @@ function renderTradeLog() {
   // ── Trades sub-tab ──────────────────────────────────────────────────────
   const subCont = document.getElementById('tl-subtab-content');
   const trades = tradesFlat();
-
   if (!trades.length) {
     subCont.innerHTML = `<div class="trade-log-empty">
-      <div class="tl-icon">📒</div>
-      <div class="tl-title">Abhi koi trade log nahi</div>
-      <div>Kisi bhi stock analyze karo → Notes tab → trade add karo</div>
+      <h3>Apna pehla trade add karo</h3>
+      <p>Stock search karo, phir Notes mein quantity aur price daalo.</p>
+      <button class="dash-action" onclick="document.getElementById('search-input').focus()">Stock search karo →</button>
     </div>`;
     return;
   }
 
-  const totalInvested = trades
-    .filter(t => t.type === 'BUY')
-    .reduce((s, t) => s + (parseFloat(t.price)||0) * (parseFloat(t.qty)||0), 0);
+  const {positions, summary, rupees} = StockPortfolio;
+  const books = positions(trades);
+  const quotes = new Map();
+  const symbols = books.filter(p => !p.issue && p.qty > 0).map(p => p.sym);
+  const link = sym => `<button class="sym-link" data-symbol="${escHTML(sym)}">${escHTML(sym)}</button>`;
+  subCont.innerHTML = `<div class="dash-head"><h3>Portfolio</h3>
+    <button class="dash-action" onclick="renderTradeLog()">Refresh prices</button></div>
+    <div class="book-results"></div>
+    <details class="book-history" open><summary>Trade history · ${trades.length}</summary>
+    <div class="table-scroll"><table class="trade-log-table">
+    <thead><tr><th>Stock</th><th>Date</th><th>Side</th><th>Qty</th><th>Price</th><th>Value</th><th></th></tr></thead>
+    <tbody>${trades.map((t,i) => `<tr><td>${link(t.sym)}</td><td>${escHTML(t.date || '—')}</td>
+      <td class="${t.type === 'BUY' ? 'rise' : 'fall'}">${escHTML(t.type)}</td>
+      <td>${escHTML(t.qty)}</td><td>${rupees(Number(t.price))}</td><td>${rupees(t.price*t.qty)}</td>
+      <td><button class="del-btn" aria-label="Delete ${escHTML(t.sym)} trade" data-remove="${i}">✕</button></td></tr>`).join('')}
+    </tbody></table></div></details>`;
+  subCont.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.symbol) quickLoad(button.dataset.symbol);
+    if (button.dataset.remove !== undefined) {
+      const t = trades[Number(button.dataset.remove)];
+      if (confirm(t.sym + ' · ' + t.type + ' ' + t.qty + ' — trade delete karein?')) {
+        tradesDel(t.sym, t.sourceIndex);
+        renderTradeLog();
+      }
+    }
+  });
 
-  subCont.innerHTML = `
-    <div style="overflow-x:auto">
-      <table class="trade-log-table">
-        <thead><tr>
-          <th>Symbol</th><th>Type</th><th>Buy Price</th><th>Qty</th>
-          <th>Total Value</th><th>Date</th>
-          <th>Live Price</th><th>Today's Change</th><th>P&amp;L (₹)</th><th>Gain %</th><th></th>
-        </tr></thead>
-        <tbody>
-          ${trades.map((t, i) => {
-            const tc  = t.type === 'BUY' ? 'var(--green)' : 'var(--red)';
-            const pr  = parseFloat(t.price) || 0;
-            const qty = parseFloat(t.qty)   || 0;
-            const tv  = pr * qty;
-            return `<tr>
-              <td class="wl-sym" onclick="quickLoad('${escHTML(t.sym)}')">${escHTML(t.sym)}</td>
-              <td style="color:${tc};font-weight:700">${escHTML(t.type)}</td>
-              <td>₹${pr > 0 ? fmtNum(pr) : '—'}</td>
-              <td>${qty > 0 ? qty : '—'}</td>
-              <td style="color:var(--accent);font-weight:600">${tv > 0 ? '₹'+fmtNum(tv) : '—'}</td>
-              <td style="color:var(--subtext);font-size:12px">${escHTML(t.date||t.logged||'—')}</td>
-              <td id="tl-ltp-${i}" style="color:var(--subtext)">...</td>
-              <td id="tl-today-${i}" style="font-weight:600">...</td>
-              <td id="tl-pnl-${i}" style="font-weight:700">...</td>
-              <td id="tl-pct-${i}" style="font-weight:700">...</td>
-              <td><button class="del-btn" onclick="deleteTl(${i},'${escHTML(t.sym)}')">✕</button></td>
-            </tr>`;
-          }).join('')}
-        </tbody>
-        <tfoot>
-          <tr class="tl-total-row">
-            <td colspan="4" style="font-weight:700;color:var(--text)">📊 TOTAL</td>
-            <td style="color:var(--accent);font-weight:700">₹${fmtNum(totalInvested)}</td>
-            <td></td>
-            <td style="color:var(--subtext);font-size:11px">Today (total):</td>
-            <td id="tl-total-today" style="font-weight:700;color:var(--subtext)">...</td>
-            <td id="tl-total-pnl" style="font-weight:700;color:var(--subtext)">...</td>
-            <td id="tl-total-pct" style="font-weight:700;color:var(--subtext)">...</td>
-            <td></td>
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-    <div style="padding:10px 12px;color:var(--subtext);font-size:12px;background:var(--card2);border-top:1px solid var(--border);display:flex;gap:20px;flex-wrap:wrap">
-      <span>Total: <b style="color:var(--text)">${trades.length} trades</b></span>
-      <span>BUY: <b style="color:var(--green)">${trades.filter(t=>t.type==='BUY').length}</b></span>
-      <span>SELL: <b style="color:var(--red)">${trades.filter(t=>t.type==='SELL').length}</b></span>
-      <span>Invested: <b style="color:var(--accent)">₹${fmtNum(totalInvested)}</b></span>
-    </div>
-    <div id="tl-summary-bar" style="padding:10px 16px;background:var(--card);border-top:1px solid var(--border);border-radius:0 0 8px 8px;display:flex;gap:24px;flex-wrap:wrap;align-items:center;font-size:13px">
-      <span style="color:var(--subtext)">Current: <b id="tl-sb-current" style="color:var(--text)">...</b></span>
-      <span style="color:var(--subtext)">Invested: <b style="color:var(--accent)">₹${fmtNum(totalInvested)}</b></span>
-      <span style="color:var(--subtext)">Total P&amp;L: <b id="tl-sb-pnl" style="color:var(--subtext)">...</b></span>
-      <span style="color:var(--subtext)">Overall: <b id="tl-sb-pct" style="color:var(--subtext)">...</b></span>
-    </div>`;
-
-  // Store per-row pnl for total calculation
-  window._tlPnlMap   = {};
-  window._tlTodayMap = {};
-  window._tlInvested = totalInvested;
-  window._tlCount    = trades.length;
-
-  trades.forEach((t, i) => fetchTlPnl(t, i));
+  const results = subCont.querySelector('.book-results');
+  const tone = n => n > 0 ? 'rise' : n < 0 ? 'fall' : '';
+  const pnl = n => `<span class="${tone(n)}">${rupees(n,true)}</span>`;
+  function labelCells(table) {
+    const labels = [...table.querySelectorAll('th')].map(th => th.textContent);
+    for (const row of table.tBodies[0].rows) {
+      for (const cell of row.cells) cell.dataset.label = labels[cell.cellIndex];
+    }
+  }
+  labelCells(subCont.querySelector('.book-history table'));
+  function paint(pending) {
+    const s = summary(books, quotes);
+    const stats = [['Open cost',rupees(s.cost)],['Market value',rupees(s.value)],
+      ['Realized',pnl(s.realized)],['Unrealized',pnl(s.unrealized)],['Total P&L',pnl(s.total)],['Day move',pnl(s.move)]];
+    const warnings = s.issues.map(p => escHTML(p.sym) + ' · ' + p.issue);
+    if (pending) warnings.push('Fetching prices…');
+    else if (s.rows.some(p => p.move === null)) warnings.push('Some quotes or day changes unavailable. Incomplete totals show —.');
+    results.innerHTML = `<div class="book-grid">${stats.map(([label,val]) =>
+      `<div><small>${label}</small><strong>${val}</strong></div>`).join('')}</div>
+      <p class="book-note" role="status">${warnings.join(' · ')}</p>
+      ${s.rows.length ? `<div class="table-scroll"><table class="trade-log-table">
+        <thead><tr><th>Open positions</th><th>Qty</th><th>Avg cost</th><th>Price</th><th>Value</th><th>Day move</th><th>Unrealized</th><th>Return</th></tr></thead>
+        <tbody>${s.rows.map(p => `<tr><td>${link(p.sym)}</td><td>${p.qty}</td>
+          <td>${rupees(p.cost/p.qty)}</td><td>${rupees(p.price)}${p.fallback?' (fallback)':''}</td>
+          <td>${rupees(p.value)}</td><td>${pnl(p.move)}</td><td>${pnl(p.unrealized)}</td>
+          <td class="${tone(p.unrealized)}">${p.unrealized === null ? '—' : (100*p.unrealized/p.cost).toFixed(2)+'%'}</td></tr>`).join('')}
+        </tbody></table></div>` : ''}
+      <p class="book-note">Long positions · Average cost · Before fees and taxes. Day move = current open qty × price change from previous close.</p>`;
+    if (s.rows.length) labelCells(results.querySelector('table'));
+  }
+  paint(symbols.length > 0);
+  // Limit concurrent requests. A detached tab must never overwrite the new view.
+  const queue = [...symbols];
+  async function worker() {
+    while (queue.length && subCont.isConnected) {
+      const sym = queue.shift();
+      quotes.set(sym, await portfolioQuote(sym));
+    }
+  }
+  if (symbols.length) Promise.all(Array.from({length:Math.min(5, symbols.length)}, worker))
+    .then(() => { if (subCont.isConnected) paint(false); });
 }
 
-function _updateTlTotal() {
-  const pnlEl   = document.getElementById('tl-total-pnl');
-  const pctEl   = document.getElementById('tl-total-pct');
-  const todayEl = document.getElementById('tl-total-today');
-  if (!pnlEl || !pctEl) return;
-
-  const pnlMap   = window._tlPnlMap   || {};
-  const todayMap = window._tlTodayMap || {};
-  const invested = window._tlInvested || 0;
-
-  if (Object.keys(pnlMap).length === 0) return;
-
-  // Total P&L
-  let totalPnl = 0;
-  for (const v of Object.values(pnlMap)) totalPnl += v;
-  const pnlColor = totalPnl >= 0 ? 'var(--green)' : 'var(--red)';
-  pnlEl.textContent = `${totalPnl >= 0 ? '+' : ''}₹${fmtNum(Math.abs(totalPnl))}`;
-  pnlEl.style.color = pnlColor;
-
-  if (invested > 0) {
-    const pct = (totalPnl / invested) * 100;
-    pctEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-    pctEl.style.color = pnlColor;
+async function portfolioQuote(sym) {
+  for (const source of ['live', 'price']) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const res = await fetch('/api/' + source + '/' + encodeURIComponent(sym), {signal:controller.signal});
+      if (!res.ok) continue;
+      const d = await res.json();
+      const price = Number(source === 'live' ? d.ltp : d.price);
+      if (!(price > 0 && Number.isFinite(price))) continue;
+      const change = source === 'live' && String(d.change ?? '').trim() ? Number(d.change) : null;
+      return {price, change, fallback:source !== 'live'};
+    } catch { /* Try the existing fallback price endpoint. */ }
+    finally { clearTimeout(timer); }
   }
-
-  // Today's total change
-  if (todayEl && Object.keys(todayMap).length > 0) {
-    let totalToday = 0;
-    for (const v of Object.values(todayMap)) totalToday += v;
-    const todayColor = totalToday >= 0 ? 'var(--green)' : 'var(--red)';
-    todayEl.textContent = `${totalToday >= 0 ? '+' : ''}₹${fmtNum(Math.abs(totalToday))}`;
-    todayEl.style.color = todayColor;
-  }
-
-  // ── Summary bar ──────────────────────────────────────────────────────────
-  const sbCurrent = document.getElementById('tl-sb-current');
-  const sbPnl     = document.getElementById('tl-sb-pnl');
-  const sbPct     = document.getElementById('tl-sb-pct');
-
-  const currentVal = invested + totalPnl;
-  if (sbCurrent) sbCurrent.textContent = '₹' + fmtNum(currentVal);
-
-  if (sbPnl) {
-    sbPnl.textContent = `${totalPnl >= 0 ? '+' : ''}₹${fmtNum(Math.abs(totalPnl))}`;
-    sbPnl.style.color = pnlColor;
-  }
-  if (sbPct && invested > 0) {
-    const pct = (totalPnl / invested) * 100;
-    sbPct.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
-    sbPct.style.color = pnlColor;
-  }
-}
-
-function deleteTl(idx, sym) {
-  // idx is index in flat array — find actual index in sym's array
-  const symTrades = tradesGet(sym);
-  const flat = tradesFlat();
-  const trade = flat[idx];
-  if (!trade) return;
-  // Find position in sym's array
-  const symIdx = symTrades.findIndex(t =>
-    t.logged === trade.logged && t.price === trade.price && t.type === trade.type
-  );
-  if (symIdx >= 0) tradesDel(sym, symIdx);
-  renderTradeLog();
-  showToast('Trade deleted');
+  return null;
 }
 
 // ── Trade Alerts (server-side persistent) ─────────────────────────────────────
@@ -1573,100 +1545,7 @@ async function checkTradeAlerts() {
     } catch {}
   }
   // Refresh display if on alerts tab
-  if (window._tlSubTab === 'alerts') renderTradeAlerts();
-}
-
-async function fetchTlPnl(trade, idx) {
-  const ltpEl   = document.getElementById('tl-ltp-'   + idx);
-  const pnlEl   = document.getElementById('tl-pnl-'   + idx);
-  const pctEl   = document.getElementById('tl-pct-'   + idx);
-  const todayEl = document.getElementById('tl-today-' + idx);
-  if (!pnlEl) return;
-
-  try {
-    let ltp = 0, todayChg = null, todayPct = null;
-
-    // NSE live — gives ltp + today's change
-    try {
-      const r1 = await fetch(`/api/live/${trade.sym}`);
-      const d1 = await r1.json();
-      ltp      = parseFloat(d1.ltp)        || 0;
-      const _c = parseFloat(d1.change), _p = parseFloat(d1.change_pct);
-      todayChg = Number.isFinite(_c) ? _c : null;   // 0 bhi valid value hai
-      todayPct = Number.isFinite(_p) ? _p : null;
-    } catch {}
-
-    // Fallback: yfinance price (no today's change available)
-    if (!ltp) {
-      try {
-        const r2 = await fetch(`/api/price/${trade.sym}`);
-        const d2 = await r2.json();
-        ltp = parseFloat(d2.price) || 0;
-      } catch {}
-    }
-
-    const qty = parseFloat(trade.qty) || 1;
-
-    // ── Today's Change column ─────────────────────────────────────────────
-    if (todayEl) {
-      if (todayChg !== null && todayPct !== null) {
-        const todayTotal = todayChg * qty;  // ₹ change × qty held
-        const chgColor   = todayChg >= 0 ? 'var(--green)' : 'var(--red)';
-        const chgSign    = todayChg >= 0 ? '+' : '';
-        todayEl.innerHTML =
-          `<span style="color:${chgColor}">${chgSign}₹${fmtNum(Math.abs(todayTotal))}</span>` +
-          `<br><span style="font-size:11px;color:${chgColor}">${chgSign}${todayPct.toFixed(2)}%</span>`;
-
-        // Store for total
-        if (window._tlTodayMap) {
-          window._tlTodayMap[idx] = todayTotal;
-        }
-      } else {
-        todayEl.textContent = '—';
-        todayEl.style.color = 'var(--subtext)';
-        if (window._tlTodayMap) window._tlTodayMap[idx] = 0;
-      }
-    }
-
-    if (ltp > 0 && trade.price) {
-      const buyPrice = parseFloat(trade.price) || 0;
-      const sign     = trade.type === 'SELL' ? -1 : 1;
-
-      if (ltpEl) {
-        ltpEl.textContent = '₹' + fmtNum(ltp);
-        ltpEl.style.color = ltp >= buyPrice ? 'var(--green)' : 'var(--red)';
-      }
-      const pnl = (ltp - buyPrice) * qty * sign;
-      pnlEl.textContent = `${pnl >= 0 ? '+' : ''}₹${fmtNum(Math.abs(pnl))}`;
-      pnlEl.style.color = pnl >= 0 ? 'var(--green)' : 'var(--red)';
-
-      if (pctEl && buyPrice > 0) {
-        const gainPct = ((ltp - buyPrice) / buyPrice) * 100 * sign;
-        pctEl.textContent = `${gainPct >= 0 ? '+' : ''}${gainPct.toFixed(2)}%`;
-        pctEl.style.color = gainPct >= 0 ? 'var(--green)' : 'var(--red)';
-      }
-
-      // Store for total
-      if (window._tlPnlMap) {
-        window._tlPnlMap[idx] = pnl;
-        _updateTlTotal();
-      }
-    } else {
-      if (ltpEl) { ltpEl.textContent = '—'; ltpEl.style.color = 'var(--subtext)'; }
-      pnlEl.textContent = '—'; pnlEl.style.color = 'var(--subtext)';
-      if (pctEl) { pctEl.textContent = '—'; pctEl.style.color = 'var(--subtext)'; }
-
-      if (window._tlPnlMap) {
-        window._tlPnlMap[idx] = 0;
-        _updateTlTotal();
-      }
-    }
-  } catch {
-    if (ltpEl)   ltpEl.textContent   = '—';
-    if (todayEl) todayEl.textContent = '—';
-    pnlEl.textContent = '—';
-    if (pctEl) pctEl.textContent = '—';
-  }
+  if (activeHome === 'tradelog' && window._tlSubTab === 'alerts') renderTradeAlerts();
 }
 
 // ── Market ─────────────────────────────────────
@@ -2219,67 +2098,102 @@ async function loadNews(sym) {
 // HEATMAP — Index categories + Stock heatmap
 // ══════════════════════════════════════════════
 
+// Share a single in-flight request across the strip, category and side panel.
+let pendingIndices;
+function indicesSnapshot() {
+  if (!pendingIndices) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    pendingIndices = fetch('/api/indices', {signal:controller.signal})
+      .then(r => r.json()).then(rows => {
+        if (!Array.isArray(rows) || !rows.length) throw new Error('Index data unavailable');
+        return rows;
+      }).finally(() => { clearTimeout(timer); pendingIndices = null; });
+  }
+  return pendingIndices;
+}
+
+function changeNumber(row) {
+  const value = String(row.chg ?? '').trim().replace(/%$/, '');
+  return value && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
+function refreshOverview() {
+  loadIndices();
+  rpIndicesLoaded = false;
+  loadRpIndices();
+  if (activeHome !== 'tradelog') switchHomeTab(activeHome);
+  else if (window._tlSubTab !== 'alerts') renderTradeLog();
+}
+
 async function loadHeatmap(cat) {
   const cont = document.getElementById('home-tab-content');
-  cont.innerHTML = '<div class="loading-box">⏳ Indices load ho rahi hain...</div>';
-  heatmapHistory = [];  // reset stack
-
+  const version = homeVersion;
+  cont.innerHTML = '<div class="loading-box">Indices load ho rahe hain…</div>';
   try {
-    const res  = await fetch('/api/indices');
-    const rows = await res.json();
-    if (!rows || rows.error) {
-      cont.innerHTML = '<div class="loading-box">⚠️ Indices data nahi mila</div>';
-      return;
-    }
+    const rows = await indicesSnapshot();
+    if (version !== homeVersion) return;
     const filtered = rows.filter(r => r.cat === cat);
+    if (!filtered.length) throw new Error('Empty category');
     renderIndexHeatmap(cat, filtered, cont);
-  } catch(e) {
-    cont.innerHTML = `<div class="loading-box" style="color:var(--red)">❌ ${escHTML(e.message)}</div>`;
+  } catch {
+    if (version === homeVersion) cont.innerHTML = '<div class="loading-box">Index data nahi mila. <button class="dash-action" onclick="refreshOverview()">Retry</button></div>';
   }
 }
 
 function renderIndexHeatmap(cat, rows, cont) {
-  const titles = {
-    broad: '📊 Broad Market Indices',
-    sectoral: '🏭 Sectoral Indices',
-    thematic: '🎯 Thematic Indices',
-    strategy: '⚙️ Strategy Indices'
-  };
-
-  const sorted = [...rows].sort((a,b) => b.chg - a.chg);
-
+  const names = {broad:'Broad market',sectoral:'Sectoral',thematic:'Thematic',strategy:'Strategy'};
+  const sorted = rows.map(r => ({...r, delta:changeNumber(r)}))
+    .sort((a,b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
+  const up = sorted.filter(r => r.delta > 0).length;
+  const down = sorted.filter(r => r.delta < 0).length;
+  const flat = sorted.filter(r => r.delta === 0).length;
+  const missing = rows.length - up - down - flat;
+  const scale = Math.max(0.01, ...sorted.map(r => Math.abs(r.delta)));
   cont.innerHTML = `
-    <div class="heatmap-section-hdr">
-      <div style="font-size:15px;font-weight:700">${titles[cat] || cat} <span style="color:var(--subtext);font-size:12px">(${rows.length})</span></div>
-      <div style="font-size:11px;color:var(--subtext)">Index click karo → Stocks dekhो</div>
-    </div>
-    <div class="heatmap-grid">
+    <section class="map-card">
+      <div class="map-head"><div><h3>${names[cat]} indices</h3>
+        <p>Index select karo aur uske stocks dekho.</p></div>
+        <div class="breadth">
+          <div><span class="rise">↗ ${up} up</span><span>${flat} flat</span><span class="fall">↘ ${down} down</span>${missing ? '<span>'+missing+' N/A</span>':''}</div>
+          <div class="breadth-bar"><i style="width:${100*up/rows.length}%"></i><i style="width:${100*down/rows.length}%"></i></div>
+        </div>
+        <button class="dash-action" id="map-mode">${tileView ? 'List view' : 'Heatmap'}</button>
+      </div>
+      <div class="map-items${tileView ? ' as-tiles' : ''}">
+      <div class="map-line map-label"><span>Index</span><span>Last price</span><span class="bar-space">Relative move</span><span>Change</span></div>
       ${sorted.map(r => {
-        const chg = parseFloat(r.chg) || 0;
-        const bg  = heatmapColor(chg);
-        let disp = r.name.replace(/^NIFTY\s*/i,'').replace(/\s*INDEX$/i,'').substring(0,16);
-        if (/^\d+$/.test(disp)) disp = 'NIFTY ' + disp;   // '50' → 'NIFTY 50'
-        return `<div class="heatmap-tile" style="background:${bg}" onclick="loadIndexStocks('${escHTML(r.name)}')">
-          <div class="ht-name">${escHTML(disp)}</div>
-          <div class="ht-val">${r.last ? fmtNum(r.last) : ''}</div>
-          <div class="ht-chg">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</div>
-        </div>`;
+        const c = r.delta;
+        const tone = c > 0 ? 'rise' : c < 0 ? 'fall' : '';
+        return `<button class="map-line" data-index="${escHTML(r.name)}" style="--tile:${c ? heatmapColor(c) : 'var(--card2)'}">
+          <strong>${escHTML(r.name)}</strong><span>${r.last ? fmtNum(r.last) : '—'}</span>
+          <span class="bar-space ${tone}"><i style="width:${Math.abs(c)*50/scale}%;${c<0?'right':'left'}:50%"></i></span>
+          <strong class="${tone}">${c === null ? '—' : (c>0?'+':'')+c.toFixed(2)+'%'}</strong></button>`;
       }).join('')}
-    </div>`;
+      </div>
+    </section>`;
+  cont.querySelector('#map-mode').onclick = event => {
+    tileView = !tileView;
+    cont.querySelector('.map-items').classList.toggle('as-tiles', tileView);
+    event.currentTarget.textContent = tileView ? 'List view' : 'Heatmap';
+  };
+  cont.querySelectorAll('[data-index]').forEach(btn =>
+    btn.onclick = () => loadIndexStocks(btn.dataset.index));
 }
 
 async function loadIndexStocks(indexName) {
   const cont = document.getElementById('home-tab-content');
-  heatmapHistory.push(cont.innerHTML);  // save for back button
+  const version = ++homeVersion;
 
   cont.innerHTML = `<div class="loading-box">⏳ ${escHTML(indexName)} ke stocks load ho rahe hain...</div>`;
 
   try {
     const res  = await fetch(`/api/index-stocks?index=${encodeURIComponent(indexName)}`);
     const rows = await res.json();
+    if (version !== homeVersion) return;
 
     if (!rows || rows.error || !rows.length) {
-      cont.innerHTML = `<div class="loading-box">⚠️ ${escHTML(indexName)} ke stocks nahi mile</div>`;
+      cont.innerHTML = `<div class="loading-box"><button class="dash-action" onclick="heatmapGoBack()">← Back</button> ${escHTML(indexName)} ke stocks nahi mile</div>`;
       return;
     }
 
@@ -2303,14 +2217,13 @@ async function loadIndexStocks(indexName) {
         }).join('')}
       </div>`;
   } catch(e) {
+    if (version !== homeVersion) return;
     cont.innerHTML = `<div class="loading-box" style="color:var(--red)">❌ ${escHTML(e.message)}</div>`;
   }
 }
 
 function heatmapGoBack() {
-  if (heatmapHistory.length > 0) {
-    document.getElementById('home-tab-content').innerHTML = heatmapHistory.pop();
-  }
+  switchHomeTab(activeHome);
 }
 
 function heatmapColor(chg) {
@@ -2671,8 +2584,7 @@ function loadFromPanelSearch(url, name) {
 async function loadRpIndices() {
   if (rpIndicesLoaded) return;
   try {
-    const res  = await fetch('/api/indices');
-    const rows = await res.json();
+    const rows = await indicesSnapshot();
     if (!rows || rows.error) return;
 
     const cats = {broad:'broad', sectoral:'sectoral', thematic:'thematic', strategy:'strategy'};
@@ -2778,40 +2690,16 @@ function showRpIndices() {
 }
 
 function loadIndexStocksFromRp(indexName) {
-  // Switch to home page and load heatmap
-  showPage('home');
-  // Find which tab this index belongs to and switch
+  if (document.getElementById('analysis-panel').style.display !== 'none') closeAnalysis();
+  showPageOnly('home');
+  if (activeHome === 'tradelog') activeHome = 'broad';
+  history.replaceState(null, '', '#home-' + activeHome);
+  sessionStorage.setItem('prev_hash', 'home-' + activeHome);
+  document.querySelectorAll('#home-tabs .atab').forEach(b => {
+    b.classList.remove('active');
+    b.setAttribute('aria-pressed', 'false');
+  });
   loadIndexStocks(indexName);
-  // Also show in home tab content
-  document.querySelectorAll('#home-tabs .atab').forEach(b => b.classList.remove('active'));
-  document.getElementById('home-tab-content').innerHTML = `<div class="loading-box">⏳ ${escHTML(indexName)} ke stocks load ho rahe hain...</div>`;
-  fetch(`/api/index-stocks?index=${encodeURIComponent(indexName)}`)
-    .then(r => r.json())
-    .then(rows => {
-      if (!rows || rows.error || !rows.length) {
-        document.getElementById('home-tab-content').innerHTML = '<div class="loading-box">⚠️ Data nahi mila</div>';
-        return;
-      }
-      heatmapHistory = [];
-      const sorted = [...rows].sort((a,b) => b.chg - a.chg);
-      document.getElementById('home-tab-content').innerHTML = `
-        <div class="heatmap-section-hdr">
-          <button class="heatmap-back-btn" onclick="switchHomeTab('broad')">◀ Back</button>
-          <div style="font-size:14px;font-weight:700">📊 ${escHTML(indexName)} <span style="color:var(--subtext);font-size:12px">(${rows.length} stocks)</span></div>
-          <div style="font-size:11px;color:var(--subtext)">Stock click → Analyze</div>
-        </div>
-        <div class="stock-heatmap-grid">
-          ${sorted.map(r => {
-            const chg = parseFloat(r.chg) || 0;
-            const bg  = heatmapColor(chg);
-            return `<div class="stock-heatmap-tile" style="background:${bg}" onclick="quickLoad('${escHTML(r.symbol)}')">
-              <div class="sht-sym">${escHTML(r.symbol)}</div>
-              <div class="sht-ltp">${r.ltp ? '₹'+fmtNum(r.ltp) : ''}</div>
-              <div class="sht-chg">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</div>
-            </div>`;
-          }).join('')}
-        </div>`;
-    }).catch(() => {});
 }
 
 // ── Toast ──────────────────────────────────────

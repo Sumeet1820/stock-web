@@ -41,14 +41,9 @@ import requests as _req
 
 app = Flask(__name__)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0  # static files cache disable
-# Permanent secret key — restart pe session expire nahi hoga
-_sk_file = os.path.join(BASE, '.secret_key')
-if os.path.exists(_sk_file):
-    with open(_sk_file) as f: app.secret_key = f.read().strip()
-else:
-    _sk = secrets.token_hex(32)
-    with open(_sk_file, 'w') as f: f.write(_sk)
-    app.secret_key = _sk
+from stockpro_storage import data_directory, read_json, session_key, write_json
+DATA_DIR = data_directory()
+app.secret_key = session_key(DATA_DIR)
 from datetime import timedelta
 app.permanent_session_lifetime = timedelta(days=365)
 
@@ -952,21 +947,13 @@ def _fetch_ipo_data_internal():
 # AUTH SYSTEM — Email + Password
 # ══════════════════════════════════════════════════════════════════════════════
 
-USERS_FILE = os.path.join(BASE, 'users.json')
+USERS_FILE = DATA_DIR / 'users.json'
 
 def _load_users():
-    try:
-        if os.path.exists(USERS_FILE):
-            with open(USERS_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-    except: pass
-    return {}
+    return read_json(USERS_FILE)
 
 def _save_users(users):
-    try:
-        with open(USERS_FILE, 'w', encoding='utf-8') as f:
-            json.dump(users, f, ensure_ascii=False, indent=2)
-    except: pass
+    write_json(USERS_FILE, users)
 
 def _current_user_id():
     """Get logged-in user's ID from session"""
@@ -1055,38 +1042,20 @@ def api_me():
         'name':      session.get('user_name', uid.split('@')[0]),
     })
 
-def _user_data():
-    """Get data for logged-in user"""
+def _user_file():
+    from flask import abort
     uid = _current_user_id()
     if not uid:
-        # Fallback to X-User-ID header (backward compat)
-        uid = request.headers.get('X-User-ID','').strip()
-    if not uid:
-        uid = 'default'
-    uid = re.sub(r'[^a-zA-Z0-9_@.\-]', '', uid)[:60] or 'default'
-    # Use email as filename (sanitized)
+        abort(401)
+    # Keep the existing account filename format for restored records.
     safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', uid)[:50]
-    user_file = os.path.join(BASE, f'userdata_{safe}.json')
-    try:
-        if os.path.exists(user_file):
-            with open(user_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
-    except: pass
-    return {'watchlist': {}, 'notes': {}, 'trades': {}}
+    return DATA_DIR / f'userdata_{safe}.json'
+
+def _user_data():
+    return read_json(_user_file()) or {'watchlist': {}, 'notes': {}, 'trades': {}}
 
 def _save_user_data(data):
-    """Save data for logged-in user"""
-    uid = _current_user_id()
-    if not uid:
-        uid = request.headers.get('X-User-ID','').strip()
-    if not uid:
-        uid = 'default'
-    safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', uid)[:50]
-    user_file = os.path.join(BASE, f'userdata_{safe}.json')
-    try:
-        with open(user_file, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except: pass
+    write_json(_user_file(), data)
 
 # ═══════════════════ ROUTES ═══════════════════════════════════════════════════
 
@@ -2445,7 +2414,7 @@ def _alert_prices(syms):
 def _check_alerts_once():
     """Sab users ke active alerts check karo. Hit hone par mark + Telegram. Kitne fire hue wo return karta hai."""
     import glob
-    files = glob.glob(os.path.join(BASE, 'userdata_*.json'))
+    files = glob.glob(os.path.join(DATA_DIR, 'userdata_*.json'))
     pending, syms = {}, set()
     for p in files:
         try:
@@ -2472,7 +2441,7 @@ def _check_alerts_once():
                 _tg_notify_user(ud, a, ltp); changed = True; fired += 1
         if changed:
             try:
-                with open(p, 'w', encoding='utf-8') as f: json.dump(ud, f, ensure_ascii=False)
+                write_json(p, ud)
             except Exception as ex: print(f'[alerts] save {p}: {ex}')
     return fired
 
@@ -2621,16 +2590,22 @@ def api_trade_alerts_trigger(alert_id):
             return jsonify({'ok': True})
     return jsonify({'ok': False, 'reason': 'not found or already triggered'})# ── User data sync API ────────────────────────────────────────────────────────
 @app.route('/api/userdata', methods=['GET'])
+@_login_required
 def api_userdata_get():
     """Get all user data for sync"""
     return jsonify(_user_data())
 
 @app.route('/api/userdata', methods=['POST'])
+@_login_required
 def api_userdata_set():
-    """Save all user data (full replace — for sync from browser)"""
+    """Sync browser-owned fields without erasing server-managed alerts."""
     body = request.get_json(silent=True) or {}
     if body:
-        _save_user_data(body)
+        record = _user_data()
+        for key in ('trades', 'watchlist', 'notes'):
+            if key in body and isinstance(body[key], dict):
+                record[key] = body[key]
+        _save_user_data(record)
     return jsonify({'ok': True})
 
 # ── Sparkline for watchlist ───────────────────────────────────────────────────
@@ -3439,7 +3414,7 @@ def api_intraday_signals():
 # ══════════════════════════════════════════════════════════════════════════════
 # UPSTOX API — Token Management
 # ══════════════════════════════════════════════════════════════════════════════
-_UPSTOX_TOKEN_FILE = os.path.join(BASE, 'upstox_token.json')
+_UPSTOX_TOKEN_FILE = os.path.join(DATA_DIR, 'upstox_token.json')
 _upstox_token = ''
 
 def _load_upstox_token():
@@ -3455,8 +3430,7 @@ def _save_upstox_token(token):
     global _upstox_token
     _upstox_token = token
     try:
-        with open(_UPSTOX_TOKEN_FILE, 'w') as f:
-            json.dump({'token': token}, f)
+        write_json(_UPSTOX_TOKEN_FILE, {'token': token})
     except: pass
 
 _load_upstox_token()
@@ -3674,7 +3648,7 @@ def api_upstox_status():
         return jsonify({'ok': False, 'message': f'Token expired or invalid ({r.status_code})'})
     except Exception as e:
         return jsonify({'ok': False, 'message': str(e)})
-_OC_COOKIES_FILE = os.path.join(BASE, 'nse_oc_cookies.json')  # kept for compat
+_OC_COOKIES_FILE = os.path.join(DATA_DIR, 'nse_oc_cookies.json')  # kept for compat
 
 def _upstox_get_nearest_expiry(sym):
     """
