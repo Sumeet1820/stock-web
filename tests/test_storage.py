@@ -18,8 +18,7 @@ class StorageTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='',
-                         STOCKPRO_RECOVERY_FILE=str(self.folder/'input.json'))
+        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='')
         env.start()
         self.addCleanup(env.stop)
 
@@ -56,19 +55,17 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(other.get('/api/userdata').get_json(),
                          {'trades':trades, 'trade_alerts':[{'id':1}]})
 
-    def test_recovery_on_first_run_only(self):
-        from werkzeug.security import generate_password_hash
-        signup = dict(name='Owner', email='owner@example.invalid', password='demo-local-test')
-        initial = {'watchlist':{'TEST':{}}, 'notes':{}, 'trades':{}}
-        record = {**signup, 'password':generate_password_hash(signup['password'])}
-        write_json(self.folder/'input.json', dict(version=1, account=record, portfolio=initial))
+    def test_import_is_private_and_only_fills_empty_accounts(self):
         client = self.load_app().app.test_client()
-        self.assertTrue(client.post('/login',json=signup).get_json()['ok'])
-        self.assertEqual(client.get('/api/userdata').get_json(), initial)
-        client.post('/api/userdata',json={'notes':{'TEST':'latest edit'}})
-        other = self.load_app().app.test_client()
-        self.assertTrue(other.post('/login',json=signup).get_json()['ok'])
-        self.assertEqual(other.get('/api/userdata').get_json()['notes']['TEST'], 'latest edit')
+        path = '/api/portfolio/restore'
+        data = dict(watchlist={'TEST':{'sym':'TEST'}}, notes={'TEST':'check'}, trades={})
+        self.assertEqual(client.post(path, json=data).status_code, 401)
+        signup = dict(name='Demo', email='demo@example.invalid', password='test-example')
+        client.post('/register', json=signup)
+        self.assertEqual(client.post(path, json={**data, 'account':{}}).status_code, 400)
+        self.assertEqual(client.post(path, json=data).status_code, 200)
+        self.assertEqual(client.post(path, json=data).status_code, 409)
+        self.assertEqual(client.get('/api/userdata').get_json(), data)
 
     def test_private_settings(self):
         self.assertEqual(session_key(self.folder), session_key(self.folder))

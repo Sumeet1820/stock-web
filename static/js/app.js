@@ -1198,6 +1198,28 @@ function exportPortfolio() {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+async function restorePortfolio(input) {
+  const file = input.files[0];
+  if (!file) return;
+  input.value = '';
+  try {
+    const snapshot = JSON.parse(await file.text());
+    if (Object.keys(snapshot).sort().join(',') !== 'notes,trades,watchlist') {
+      throw new Error('StockPro portfolio backup select karo.');
+    }
+    const res = await fetch('/api/portfolio/restore', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(snapshot)
+    });
+    const result = await res.json();
+    if (!res.ok || !result.ok) throw new Error(result.error || 'Restore failed');
+    await loadFromServer();
+    refreshOpenTrades();
+    showToast('Restored · ' + result.watchlist + ' watchlist items · ' + result.trades + ' trades');
+  } catch(e) {
+    showToast(e instanceof SyntaxError ? 'Valid JSON backup select karo.' : e.message, true);
+  }
+}
+
 function renderTradeLog() {
   const cont = document.getElementById('home-tab-content');
   if (!cont) return;
@@ -1211,7 +1233,10 @@ function renderTradeLog() {
       <button class="atab ${activeSubTab==='alerts'?'active':''}" onclick="window._tlSubTab='alerts';renderTradeLog()" style="font-size:13px;padding:6px 16px">🔔 Trade Alerts</button>
     </div>
     <div class="backup-row"><span>Trades, watchlist aur notes ki copy rakho.</span>
-      <button class="dash-action" onclick="exportPortfolio()">Download backup</button></div>
+      <button class="dash-action" onclick="exportPortfolio()">Download backup</button>
+      <button class="dash-action" onclick="document.getElementById('restore-portfolio').click()">Restore backup</button>
+      <input type="file" id="restore-portfolio" accept=".json,application/json" hidden onchange="restorePortfolio(this)">
+    </div>
     <div id="tl-subtab-content"></div>`;
 
   if (activeSubTab === 'alerts') {

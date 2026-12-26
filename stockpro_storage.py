@@ -66,21 +66,33 @@ def portfolio_path(folder, uid):
     return folder / ('userdata_' + identity + '.json')
 
 
-def restore_initial_account(folder):
-    """Bootstrap an empty runtime from a private file mounted by the host."""
-    path = Path(os.getenv('STOCKPRO_RECOVERY_FILE', '/etc/secrets/stockpro-recovery.json'))
-    accounts = folder / 'users.json'
-    if accounts.exists() or not path.is_file():
-        return
-    snapshot = read_json(path)
-    account, portfolio = snapshot['account'], snapshot['portfolio']
-    uid = account['email']
-    if not uid or not account.get('password') or snapshot.get('version') != 1:
-        raise ValueError('Invalid account recovery file')
-    if not all(isinstance(portfolio.get(k), dict) for k in ('trades','watchlist','notes')):
-        raise ValueError('Invalid portfolio recovery file')
-    target = portfolio_path(folder, uid)
-    if not target.exists():
-        write_json(target, portfolio)
-    # Publish the account only once its data is in place.
-    write_json(accounts, {uid: account})
+def valid_portfolio(data):
+    """A restore file contains only the three portfolio collections."""
+    import re
+    if not isinstance(data, dict) or set(data) != {'trades', 'watchlist', 'notes'}:
+        return False
+    for collection in data.values():
+        if not isinstance(collection, dict):
+            return False
+        for sym in collection:
+            if not re.fullmatch(r'[a-zA-Z0-9&.+_-]{1,64}', sym) or sym in ('__proto__', 'prototype', 'constructor'):
+                return False
+    for sym, item in data['watchlist'].items():
+        if not isinstance(item, dict) or item.get('sym') != sym:
+            return False
+        price = item.get('price')
+        if price is not None and (type(price) not in (float, int) or not 0 <= price < 1e15):
+            return False
+    for entries in data['trades'].values():
+        if not isinstance(entries, list):
+            return False
+        for t in entries:
+            if not isinstance(t, dict) or t.get('type') not in ('BUY', 'SELL'):
+                return False
+            if type(t.get('qty')) is not int or not 0 < t['qty'] <= 2**53-1:
+                return False
+            if type(t.get('price')) not in (float, int) or not 0 < t['price'] < 1e15:
+                return False
+            if not isinstance(t.get('date'), str) or not isinstance(t.get('logged',''), str):
+                return False
+    return all(isinstance(n, str) for n in data['notes'].values())

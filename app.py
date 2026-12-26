@@ -42,9 +42,8 @@ import requests as _req
 app = Flask(__name__)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0  # static files cache disable
 from stockpro_storage import (data_directory, read_json, session_key, write_json,
-                              portfolio_path, restore_initial_account)
+                              portfolio_path, valid_portfolio)
 DATA_DIR = data_directory()
-restore_initial_account(DATA_DIR)
 app.secret_key = session_key(DATA_DIR)
 from datetime import timedelta
 app.permanent_session_lifetime = timedelta(days=365)
@@ -2607,6 +2606,23 @@ def api_userdata_set():
                 record[key] = body[key]
         _save_user_data(record)
     return jsonify({'ok': True})
+
+@app.route('/api/portfolio/restore', methods=['POST'])
+@_login_required
+def restore_portfolio():
+    data = request.get_json(silent=True)
+    if not valid_portfolio(data):
+        return jsonify(error='Backup format check karo.'), 400
+    record = _user_data()
+    if any(record.get(k) for k in data):
+        return jsonify(error='Account mein data hai. Restore sirf empty portfolio mein hoga.'), 409
+    record.update(data)
+    _save_user_data(record)
+    saved = _user_data()
+    if not all(saved.get(k) == v for k, v in data.items()):
+        return jsonify(error='Restore verify nahi hua.'), 500
+    return jsonify(ok=True, trades=sum(len(t) for t in saved['trades'].values()),
+                   watchlist=len(saved['watchlist']), notes=len(saved['notes']))
 
 # ── Sparkline for watchlist ───────────────────────────────────────────────────
 @app.route('/api/sparkline/<sym>')
