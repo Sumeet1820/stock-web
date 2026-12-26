@@ -52,6 +52,13 @@ with sync_playwright() as p:
         page.locator('[data-tab="tradelog"]').click()
         page.wait_for_function("document.querySelector('.book-grid')?.innerText.includes('−₹400.00')")
         snap('trades')
+        if width == 1366:
+            import json
+            with page.expect_download() as download:
+                page.get_by_text('Download backup', exact=True).click()
+            exported = json.loads(download.value.path().read_text(encoding='utf-8'))
+            assert exported['trades'] == data['/api/userdata']['trades']
+            assert set(exported) == {'trades', 'watchlist', 'notes'}
         assert page.locator('.book-grid strong').all_inner_texts()==['₹24,400.00','₹24,000.00','₹0.00','−₹400.00','−₹400.00','−₹10.00']
         assert '/api/live/INFY' not in calls
         page.locator('[data-tab="sectoral"]').click()

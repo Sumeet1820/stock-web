@@ -41,8 +41,10 @@ import requests as _req
 
 app = Flask(__name__)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0  # static files cache disable
-from stockpro_storage import data_directory, read_json, session_key, write_json
+from stockpro_storage import (data_directory, read_json, session_key, write_json,
+                              portfolio_path, restore_initial_account)
 DATA_DIR = data_directory()
+restore_initial_account(DATA_DIR)
 app.secret_key = session_key(DATA_DIR)
 from datetime import timedelta
 app.permanent_session_lifetime = timedelta(days=365)
@@ -1047,9 +1049,7 @@ def _user_file():
     uid = _current_user_id()
     if not uid:
         abort(401)
-    # Keep the existing account filename format for restored records.
-    safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', uid)[:50]
-    return DATA_DIR / f'userdata_{safe}.json'
+    return portfolio_path(DATA_DIR, uid)
 
 def _user_data():
     return read_json(_user_file()) or {'watchlist': {}, 'notes': {}, 'trades': {}}

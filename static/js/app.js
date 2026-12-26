@@ -939,12 +939,15 @@ function _syncToServer() {
         trades:    tradesGetAll(),
         notes:     lsGet(_cacheKey('notes_v1'), {}),
       };
-      await fetch('/api/userdata', {
+      const saved = await fetch('/api/userdata', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
-    } catch(e) { console.log('Sync failed (offline?):', e.message); }
+      if (!saved.ok) throw new Error('Sync unavailable');
+    } catch(e) {
+      showToast('Server sync nahi hua. Trade log se backup download karo.', true);
+    }
   }, 800);
 }
 
@@ -952,6 +955,7 @@ function _syncToServer() {
 async function loadFromServer() {
   try {
     const res  = await fetch('/api/userdata');
+    if (!res.ok) throw new Error('Account unavailable');
     const data = await res.json();
     if (!data || typeof data !== 'object') return;
 
@@ -975,8 +979,7 @@ async function loadFromServer() {
       lsSet(_cacheKey('notes_v1'), merged);
     }
 
-    // Ab local data server pe bhi save karo (sync)
-    _syncToServer();
+    // Only write after an explicit edit. Loading a stale tab must not change the server.
     console.log('[sync] Data merged from server ✅');
   } catch(e) {
     console.log('[sync] Server load failed (using local cache):', e.message);
@@ -1185,6 +1188,16 @@ function removeWatchlist(sym) {
 function refreshWatchlist() { loadWatchlist(); }
 
 // ── Trade Log (Home Tab) ───────────────────────
+function exportPortfolio() {
+  const snapshot = {watchlist:wlGetAll(), trades:tradesGetAll(), notes:lsGet(_cacheKey('notes_v1'), {})};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)], {type:'application/json'}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'StockPro-Portfolio-Backup-' + tradeDateIST() + '.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
 function renderTradeLog() {
   const cont = document.getElementById('home-tab-content');
   if (!cont) return;
@@ -1197,6 +1210,8 @@ function renderTradeLog() {
       <button class="atab ${activeSubTab==='trades'?'active':''}" onclick="window._tlSubTab='trades';renderTradeLog()" style="font-size:13px;padding:6px 16px">📒 My Trades</button>
       <button class="atab ${activeSubTab==='alerts'?'active':''}" onclick="window._tlSubTab='alerts';renderTradeLog()" style="font-size:13px;padding:6px 16px">🔔 Trade Alerts</button>
     </div>
+    <div class="backup-row"><span>Trades, watchlist aur notes ki copy rakho.</span>
+      <button class="dash-action" onclick="exportPortfolio()">Download backup</button></div>
     <div id="tl-subtab-content"></div>`;
 
   if (activeSubTab === 'alerts') {

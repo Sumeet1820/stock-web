@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from stockpro_storage import read_json, write_json, session_key
+from stockpro_storage import read_json, write_json, session_key, portfolio_path
 
 
 class StorageTests(unittest.TestCase):
@@ -18,7 +18,8 @@ class StorageTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='')
+        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='',
+                         STOCKPRO_RECOVERY_FILE=str(self.folder/'input.json'))
         env.start()
         self.addCleanup(env.stop)
 
@@ -43,7 +44,7 @@ class StorageTests(unittest.TestCase):
         self.assertTrue((self.folder / 'users.json').exists())
         with client.session_transaction() as s:
             self.assertEqual(s['user_id'], signup['email'])
-        record = self.folder / 'userdata_demo_example_invalid.json'
+        record = portfolio_path(self.folder, signup['email'])
         write_json(record, {'trade_alerts':[{'id':1}]})
         trades = {'TEST':[dict(qty=2, price=30, type='BUY', date='2026-01-01')]}
         self.assertTrue(client.post('/api/userdata', json={'trades':trades}).get_json()['ok'])
@@ -54,6 +55,20 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(other.post('/login', json=signup).get_json()['ok'])
         self.assertEqual(other.get('/api/userdata').get_json(),
                          {'trades':trades, 'trade_alerts':[{'id':1}]})
+
+    def test_recovery_on_first_run_only(self):
+        from werkzeug.security import generate_password_hash
+        signup = dict(name='Owner', email='owner@example.invalid', password='demo-local-test')
+        initial = {'watchlist':{'TEST':{}}, 'notes':{}, 'trades':{}}
+        record = {**signup, 'password':generate_password_hash(signup['password'])}
+        write_json(self.folder/'input.json', dict(version=1, account=record, portfolio=initial))
+        client = self.load_app().app.test_client()
+        self.assertTrue(client.post('/login',json=signup).get_json()['ok'])
+        self.assertEqual(client.get('/api/userdata').get_json(), initial)
+        client.post('/api/userdata',json={'notes':{'TEST':'latest edit'}})
+        other = self.load_app().app.test_client()
+        self.assertTrue(other.post('/login',json=signup).get_json()['ok'])
+        self.assertEqual(other.get('/api/userdata').get_json()['notes']['TEST'], 'latest edit')
 
     def test_private_settings(self):
         self.assertEqual(session_key(self.folder), session_key(self.folder))

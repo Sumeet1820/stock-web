@@ -146,3 +146,5 @@ button.map-line .bar-space:after {content:'';position:absolute;left:50%;height:1
   .map-head>div:first-child {flex:1}
   .map-head p {font-size:12px}
 }
+
+.backup-row {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 14px;color:var(--subtext);font-size:13px}
