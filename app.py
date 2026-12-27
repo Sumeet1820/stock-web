@@ -3,6 +3,10 @@ Stock Analyzer Pro — Flask Web Backend
 stock_analyzer_v34.py ki saari logic ka web wrapper.
 """
 import sys, os, threading, json, datetime, re, hashlib, secrets, time
+# Limit per-request memory on the 512 MB web instance before NumPy loads.
+if os.environ.get('RENDER'):
+    for env_name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+        os.environ[env_name] = '1'
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
@@ -116,7 +120,7 @@ def _daily_hist_cached(sym, ttl=300):
     except: pass
     hist = hist.dropna(subset=['Close', 'High', 'Low'])
     with _daily_lock:
-        if len(_daily_cache) > 60: _daily_cache.clear()
+        if len(_daily_cache) >= 24: _daily_cache.clear()
         _daily_cache[sym] = (now, hist)
     return hist.copy()
 
@@ -609,7 +613,7 @@ def _upstox_ipo_rows(today, cutoff):
         except Exception as ex:
             _ipo_diag.append({'upstox_detail_err': it['id'], 'err': repr(ex)[:80]})
         return {}
-    with _cf.ThreadPoolExecutor(max_workers=5) as ex:
+    with _cf.ThreadPoolExecutor(max_workers=2 if os.environ.get('RENDER') else 5) as ex:
         details = list(ex.map(_detail, [it for _, it in keep]))
 
     # ── 3. Apne app ke existing row-format me map karo ──
@@ -936,7 +940,7 @@ def _fetch_ipo_data_internal():
 
     # Fetch details for all IPOs (parallel threads)
     import concurrent.futures
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2 if os.environ.get('RENDER') else 8) as ex:
         list(ex.map(_fetch_detail, [i for i in ipos if i.get('source') != 'Upstox']))   # Upstox rows me details already hain
 
     for ipo in ipos:
@@ -948,7 +952,37 @@ def _fetch_ipo_data_internal():
 # AUTH SYSTEM — Email + Password
 # ══════════════════════════════════════════════════════════════════════════════
 
+from stockpro_db import AccountStore, StorageUnavailable, Conflict
+_DATABASE_URL = os.environ.get('STOCKPRO_DATABASE_URL', '').strip()
+if os.environ.get('RENDER') and not _DATABASE_URL:
+    raise RuntimeError('Set STOCKPRO_DATABASE_URL before deploying on Render')
+_accounts = AccountStore(_DATABASE_URL) if _DATABASE_URL else None
 USERS_FILE = DATA_DIR / 'users.json'
+_registration_lock = threading.Lock()
+
+
+@app.errorhandler(StorageUnavailable)
+def database_unavailable(_error):
+    return jsonify(error='Database abhi available nahi hai. Thodi der baad try karo.'), 503
+
+
+@app.errorhandler(Conflict)
+def portfolio_conflict(_error):
+    return jsonify(error='Portfolio badal gaya hai. Refresh karke dobara try karo.'), 409
+
+
+def _register_user(email, name, password_hash):
+    if _accounts:
+        return _accounts.register(email, name, password_hash)
+    with _registration_lock:
+        users = _load_users()
+        if email in users:
+            return False
+        users[email] = dict(name=name, email=email, password=password_hash,
+                            created=datetime.datetime.now().isoformat())
+        _save_users(users)
+        return True
+
 
 def _load_users():
     return read_json(USERS_FILE)
@@ -986,8 +1020,7 @@ def login_page():
     pwd   = data.get('password', '')
     if not email or not pwd:
         return jsonify({'error': 'Email aur password dono chahiye'}), 400
-    users = _load_users()
-    user  = users.get(email)
+    user = _accounts.account(email) if _accounts else _load_users().get(email)
     if not user or not check_password_hash(user['password'], pwd):
         return jsonify({'error': 'Email ya password galat hai'}), 401
     session['user_id']    = email
@@ -1012,16 +1045,8 @@ def register_page():
         return jsonify({'error': 'Password kam se kam 6 characters ka hona chahiye'}), 400
     if '@' not in email or '.' not in email.split('@')[-1]:
         return jsonify({'error': 'Valid email address daalo'}), 400
-    users = _load_users()
-    if email in users:
+    if not _register_user(email, name, generate_password_hash(pwd)):
         return jsonify({'error': 'Yeh email already registered hai'}), 409
-    users[email] = {
-        'name':     name,
-        'email':    email,
-        'password': generate_password_hash(pwd),
-        'created':  datetime.datetime.now().isoformat(),
-    }
-    _save_users(users)
     session['user_id']   = email
     session['user_name'] = name
     session.permanent    = True
@@ -1043,18 +1068,25 @@ def api_me():
         'name':      session.get('user_name', uid.split('@')[0]),
     })
 
-def _user_file():
+def _account_id():
     from flask import abort
     uid = _current_user_id()
     if not uid:
         abort(401)
-    return portfolio_path(DATA_DIR, uid)
+    return uid
 
 def _user_data():
-    return read_json(_user_file()) or {'watchlist': {}, 'notes': {}, 'trades': {}}
+    uid = _account_id()
+    if _accounts:
+        return _accounts.load(uid)
+    return read_json(portfolio_path(DATA_DIR, uid)) or {'watchlist': {}, 'notes': {}, 'trades': {}}
 
 def _save_user_data(data):
-    write_json(_user_file(), data)
+    uid = _account_id()
+    if _accounts:
+        _accounts.save(uid, data)
+    else:
+        write_json(portfolio_path(DATA_DIR, uid), data)
 
 # ═══════════════════ ROUTES ═══════════════════════════════════════════════════
 
@@ -1177,7 +1209,7 @@ def _fetch_stock_safe(url, ttl=900):
         except Exception as ex:
             print(f'[screener] {url}: {ex}'); d = None
         if not _screener_limited(d):
-            if len(_scr_cache) > 300: _scr_cache.clear()
+            if len(_scr_cache) >= 64: _scr_cache.clear()
             _scr_cache[url] = (time.time(), d)
             return _copy.deepcopy(d), 'fresh'
         print(f'[screener] rate-limited/khali: {url}')
@@ -1955,6 +1987,7 @@ def api_chartink(slug):
             if c and time.time() - c[0] < 300:                 # 5 min cache
                 return jsonify(c[1])
             rows = _chartink_run_clause(CHARTINK_CUSTOM[slug]['scan_clause'])
+            if len(_chartink_clause_cache) >= 16: _chartink_clause_cache.clear()
             _chartink_clause_cache[slug] = (time.time(), rows)
             return jsonify(rows)
         return jsonify(fetch_chartink(f"https://chartink.com/screener/{slug}"))
@@ -2412,13 +2445,15 @@ def _alert_prices(syms):
 
 def _check_alerts_once():
     """Sab users ke active alerts check karo. Hit hone par mark + Telegram. Kitne fire hue wo return karta hai."""
-    import glob
-    files = glob.glob(os.path.join(DATA_DIR, 'userdata_*.json'))
+    files = _accounts.alert_owners() if _accounts else DATA_DIR.glob('userdata_*.json')
+    load = _accounts.load if _accounts else read_json
+    save = _accounts.save if _accounts else write_json
     pending, syms = {}, set()
     for p in files:
         try:
-            with open(p, 'r', encoding='utf-8') as f: ud = json.load(f)
-        except Exception: continue
+            ud = load(p)
+        except (OSError, ValueError):
+            continue
         act = [a for a in ud.get('trade_alerts', []) if not a.get('triggered') and a.get('sym')]
         if act:
             pending[p] = [a['id'] for a in act]; syms.update(a['sym'] for a in act)
@@ -2427,9 +2462,10 @@ def _check_alerts_once():
     fired = 0
     for p in pending:
         try:
-            with open(p, 'r', encoding='utf-8') as f: ud = json.load(f)       # dobara padho (beech me change hua ho sakta hai)
-        except Exception: continue
-        changed = False
+            ud = load(p)
+        except (OSError, ValueError):
+            continue
+        hits = []
         for a in ud.get('trade_alerts', []):
             if a.get('triggered') or a.get('id') not in pending[p]: continue
             ltp = prices.get(a['sym'])
@@ -2437,11 +2473,15 @@ def _check_alerts_once():
             hit = (ltp >= float(a['price'])) if a.get('cond', 'above') == 'above' else (ltp <= float(a['price']))
             if hit:
                 a['triggered'] = True; a['triggered_at'] = ltp; a['triggered_time'] = datetime.datetime.now().isoformat()
-                _tg_notify_user(ud, a, ltp); changed = True; fired += 1
-        if changed:
+                hits.append((a, ltp))
+        if hits:
             try:
-                write_json(p, ud)
-            except Exception as ex: print(f'[alerts] save {p}: {ex}')
+                save(p, ud)
+            except (OSError, Conflict):
+                continue
+            for alert, price in hits:
+                _tg_notify_user(ud, alert, price)
+            fired += len(hits)
     return fired
 
 def _alert_worker():
@@ -2721,6 +2761,7 @@ def api_screener_explore_fetch(key):
     if stocks is None:
         return jsonify({'error': 'Screener.in cookies expired — screener_scraper.py mein update karo'}), 503
 
+    if len(_explore_cache) >= 16: _explore_cache.clear()
     _explore_cache[key] = {'data': stocks, 'ts': _dt.datetime.now()}
     return jsonify({'key': key, 'label': EXPLORE_SCREENS[key][0],
                     'stocks': stocks, 'cached': False})
@@ -2927,7 +2968,7 @@ def api_sector_momentum():
                     print(f'[sector] {nm} {tk}: {ex}')
             return (nm, None)
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with ThreadPoolExecutor(max_workers=2 if os.environ.get('RENDER') else 6) as ex:
             res = list(ex.map(work, list(SECTOR_YF.items())))
         rows = [r for _, r in res if r]
         missing = [nm for nm, r in res if not r]
@@ -3887,26 +3928,6 @@ def api_pcr_oi():
 def ping():
     return 'pong', 200
 
-def _keep_alive():
-    """Ping self every 14 min so Render free tier doesn't sleep"""
-    import time, urllib.request
-    app_url = os.environ.get('RENDER_EXTERNAL_URL', '').rstrip('/')
-    if not app_url:
-        return  # Only run on Render
-    time.sleep(90)  # Wait 90s after startup
-    while True:
-        try:
-            urllib.request.urlopen(f"{app_url}/ping", timeout=10)
-            print("[keep-alive] pinged ✅")
-        except Exception as ex:
-            print(f"[keep-alive] {ex}")
-        time.sleep(14 * 60)  # Every 14 minutes
-
-# Start keep-alive on Render (gunicorn bhi use karta hai yeh)
-if os.environ.get('RENDER_EXTERNAL_URL'):
-    threading.Thread(target=_keep_alive, daemon=True).start()
-    print("🔄 Keep-alive thread started")
-
 from events_module import register_events
 register_events(app, NSE_SESSION, _login_required, _user_data)
 
@@ -3914,9 +3935,8 @@ register_events(app, NSE_SESSION, _login_required, _user_data)
 if ALERT_WORKER_ON:
     threading.Thread(target=_alert_worker, daemon=True).start()
 
-# IPO cache: disk se turant load, aur background me fresh data fetch (user ko wait na karna pade)
+# Refresh on first IPO request to keep startup memory low.
 _ipo_load_disk()
-threading.Thread(target=_ipo_refresh, daemon=True).start()     
 
 if __name__=='__main__':
     print("🚀 Stock Analyzer Pro Web — http://localhost:5000")

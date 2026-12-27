@@ -18,7 +18,7 @@ class StorageTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='')
+        env = patch.dict(os.environ, STOCKPRO_DATA_DIR=tmp.name, STOCKPRO_SECRET_KEY='', STOCKPRO_DATABASE_URL='', RENDER='')
         env.start()
         self.addCleanup(env.stop)
 
