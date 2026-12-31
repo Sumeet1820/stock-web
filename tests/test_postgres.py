@@ -48,6 +48,16 @@ class DatabaseTests(unittest.TestCase):
                     self.assertEqual(second.post('/login',json=account).status_code, 200)
                     self.assertEqual(second.get('/api/userdata').get_json(), data)
                     self.assertEqual(second.post('/api/portfolio/restore',json=data).status_code, 409)
+                    def patch_item(client, collection, symbol, before, after):
+                        return client.post('/api/userdata',json={'changes':[dict(
+                            collection=collection,symbol=symbol,before=before,after=after)]})
+                    # Distinct devices retain independent changes with real Postgres storage.
+                    self.assertEqual(patch_item(first,'notes','TEST','saved','phone').status_code,200)
+                    self.assertEqual(patch_item(second,'watchlist','OTHER',None,{'sym':'OTHER'}).status_code,200)
+                    self.assertEqual(patch_item(second,'notes','TEST','saved','laptop').status_code,409)
+                    saved = second.get('/api/userdata').get_json()
+                    self.assertEqual(saved['notes'],{'TEST':'phone'})
+                    self.assertEqual(set(saved['watchlist']),{'TEST','OTHER'})
                     a, b = app._accounts.load(email), app._accounts.load(email)
                     app._accounts.save(email, a)
                     with self.assertRaises(Conflict):

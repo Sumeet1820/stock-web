@@ -42,10 +42,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateClock();
     setInterval(updateClock, 60000);
     loadIndices();
-    const initialTrades = JSON.stringify(tradesGetAll());
-    migrateServerDataToLocal().then(() => {
-      if (initialTrades !== JSON.stringify(tradesGetAll())) refreshOpenTrades();
-    });
+    migrateServerDataToLocal().then(() => refreshOpenTrades());
     switchHomeTab(homeTab);
     try { loadRpIndices(); } catch(e) { console.error('loadRpIndices error:', e); }
   });
@@ -910,89 +907,246 @@ function lsSet(key, val) {
 // Cache key includes user ID so different users on same browser get different data
 function _cacheKey(k) { return `${k}_${getUserId()}`; }
 
-// Watchlist: { SYM: {sym, name, price, sector, added} }
-function wlGetAll()          { return lsGet(_cacheKey('wl_v1'), {}); }
-function wlSave(wl)          { lsSet(_cacheKey('wl_v1'), wl); _syncToServer(); }
-function wlAdd(sym, info)    { const wl = wlGetAll(); wl[sym] = {...info, sym, added: new Date().toLocaleDateString('en-IN')}; wlSave(wl); }
-function wlRemove(sym)       { const wl = wlGetAll(); delete wl[sym]; wlSave(wl); }
-function wlHas(sym)          { return !!wlGetAll()[sym]; }
-
-// Trades: { SYM: [{type,price,qty,date,logged}, ...] }
-function tradesGetAll()      { return lsGet(_cacheKey('trades_v1'), {}); }
-function tradesGet(sym)      { return (tradesGetAll()[sym] || []); }
-function tradesAdd(sym, t)   { const all = tradesGetAll(); all[sym] = [t, ...(all[sym]||[])]; lsSet(_cacheKey('trades_v1'), all); _syncToServer(); }
-function tradesDel(sym, idx) { const all = tradesGetAll(); if(all[sym]) { all[sym].splice(idx,1); if(!all[sym].length) delete all[sym]; lsSet(_cacheKey('trades_v1'), all); _syncToServer(); } }
-function tradesFlat()        { const all = tradesGetAll(); const flat=[]; for(const [sym,ts] of Object.entries(all)) ts.forEach((t,sourceIndex)=>flat.push({...t,sym,sourceIndex})); return flat.sort((a,b)=>(b.logged||'').localeCompare(a.logged||'')); }
-
-// Notes: { SYM: "note text" }
-function notesGet(sym)       { return lsGet(_cacheKey('notes_v1'), {})[sym] || ''; }
-function notesSave(sym, txt) { const n = lsGet(_cacheKey('notes_v1'), {}); n[sym] = txt; lsSet(_cacheKey('notes_v1'), n); _syncToServer(); }
-
-// ── Sync to server (debounced) ─────────────────
-let _syncTimer = null;
-function _syncToServer() {
-  clearTimeout(_syncTimer);
-  _syncTimer = setTimeout(async () => {
-    try {
-      const data = {
-        watchlist: wlGetAll(),
-        trades:    tradesGetAll(),
-        notes:     lsGet(_cacheKey('notes_v1'), {}),
-      };
-      const saved = await fetch('/api/userdata', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-      if (!saved.ok) throw new Error('Sync unavailable');
-    } catch(e) {
-      showToast('Server sync nahi hua. Trade log se backup download karo.', true);
-    }
-  }, 800);
+// Each tab has its own base and working copy. Browser caches from older versions
+// are recovery copies only; they must never override a fresh server snapshot.
+const _syncFields = ['watchlist', 'trades', 'notes'];
+const _emptyPortfolio = () => ({watchlist:{}, trades:{}, notes:{}});
+const _copy = value => JSON.parse(JSON.stringify(value));
+function _asPortfolio(value) {
+  const result = _emptyPortfolio();
+  for (const key of _syncFields) {
+    if (value?.[key] && typeof value[key] === 'object' && !Array.isArray(value[key]))
+      result[key] = _copy(value[key]);
+  }
+  return result;
 }
-
-// ── Load from server on startup ────────────────
-async function loadFromServer() {
+function _stable(value) {
+  if (Array.isArray(value)) return '[' + value.map(_stable).join(',') + ']';
+  if (value !== null && typeof value === 'object')
+    return '{' + Object.keys(value).sort().map(k => JSON.stringify(k)+':'+_stable(value[k])).join(',') + '}';
+  return JSON.stringify(value);
+}
+const _same = (a,b) => _stable(a) === _stable(b);
+const _entry = (collection,sym) => Object.hasOwn(collection,sym) ? collection[sym] : null;
+function _changesBetween(base, working) {
+  const changes = [];
+  for (const collection of _syncFields) {
+    const symbols = new Set([...Object.keys(base[collection]), ...Object.keys(working[collection])]);
+    for (const symbol of symbols) {
+      const before = _entry(base[collection],symbol), after = _entry(working[collection],symbol);
+      if (!_same(before,after)) changes.push({collection,symbol,before,after});
+    }
+  }
+  return changes;
+}
+function _applyChanges(base, changes) {
+  const result = _copy(base);
+  for (const {collection,symbol,before,after} of changes) {
+    const current = _entry(result[collection],symbol);
+    if (!_same(current,before) && !_same(current,after)) return null;
+    if (after === null) delete result[collection][symbol];
+    else Object.defineProperty(result[collection],symbol,{value:_copy(after),enumerable:true,writable:true,configurable:true});
+  }
+  return result;
+}
+let _syncBase = null, _syncDraft = _emptyPortfolio(), _syncOwner = null;
+let _syncTimer = null, _syncBusy = false, _syncBlocked = false, _syncLoading = false;
+let _syncLegacy = null;
+const _draftKey = () => _cacheKey('portfolio_sync_draft_v2');
+function _legacyPortfolio() {
+  return _asPortfolio({watchlist:lsGet(_cacheKey('wl_v1'),{}), trades:lsGet(_cacheKey('trades_v1'),{}),
+                       notes:lsGet(_cacheKey('notes_v1'),{})});
+}
+function _rememberDraft() {
+  const pending = _syncBase && _changesBetween(_syncBase,_syncDraft).length;
   try {
-    const res  = await fetch('/api/userdata');
-    if (!res.ok) throw new Error('Account unavailable');
-    const data = await res.json();
-    if (!data || typeof data !== 'object') return;
-
-    // Merge strategy: server data + local data combine karo
-    // Local data ko priority do (user ne abhi kuch add kiya hoga)
-    const localWl     = wlGetAll();
-    const localTrades = tradesGetAll();
-    const localNotes  = lsGet(_cacheKey('notes_v1'), {});
-
-    // Server se data lo agar local empty hai
-    if (data.watchlist && Object.keys(data.watchlist).length > 0) {
-      const merged = { ...data.watchlist, ...localWl }; // local overrides server
-      lsSet(_cacheKey('wl_v1'), merged);
-    }
-    if (data.trades && Object.keys(data.trades).length > 0) {
-      const merged = { ...data.trades, ...localTrades }; // local overrides server
-      lsSet(_cacheKey('trades_v1'), merged);
-    }
-    if (data.notes && Object.keys(data.notes).length > 0) {
-      const merged = { ...data.notes, ...localNotes }; // local overrides server
-      lsSet(_cacheKey('notes_v1'), merged);
-    }
-
-    // Only write after an explicit edit. Loading a stale tab must not change the server.
-    console.log('[sync] Data merged from server ✅');
-  } catch(e) {
-    console.log('[sync] Server load failed (using local cache):', e.message);
+    if (pending || _syncBlocked) sessionStorage.setItem(_draftKey(), JSON.stringify({base:_syncBase,draft:_syncDraft,blocked:_syncBlocked}));
+    else sessionStorage.removeItem(_draftKey());
+  } catch (_) {
+    if (pending) showToast('Local draft could not be stored. Download a backup before closing.', true);
   }
 }
+function _syncStatus(message = '') {
+  let panel = document.getElementById('portfolio-sync-status');
+  if (!panel) {
+    panel = document.createElement('aside');
+    panel.id = 'portfolio-sync-status';
+    panel.setAttribute('role','status');
+    panel.style.cssText = 'position:fixed;bottom:12px;left:12px;right:12px;max-width:520px;z-index:10000;background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;display:none;flex-wrap:wrap;gap:8px;align-items:center;box-shadow:0 4px 20px #0006';
+    document.body.appendChild(panel);
+  }
+  panel.replaceChildren();
+  panel.style.display = message || _syncLegacy ? 'flex' : 'none';
+  const label = document.createElement('span');
+  label.textContent = message || 'An older browser copy differs from the server. It has not been uploaded.';
+  panel.appendChild(label);
+  function action(text, handler) {
+    const button = document.createElement('button');
+    button.className = 'dash-action'; button.textContent = text; button.onclick = handler;
+    panel.appendChild(button);
+  }
+  if (message && _syncBase && _syncBlocked && !_syncBusy && !_syncLoading) {
+    action('Download local copy', () => exportPortfolio());
+    action('Retry sync', () => { _syncBlocked = false; _flushSync(); });
+    action('Load server copy', async () => {
+      if (!confirm('Replace the local working copy with the server copy? Download your local copy first if you need it.')) return;
+      await loadFromServer(true);
+    });
+  } else if (message && !_syncBase && !_syncBusy && !_syncLoading) {
+    action('Retry load', () => loadFromServer());
+    if (!_syncBase) action('Download local copy', () => exportPortfolio());
+  }
+  if (_syncLegacy) {
+    action('Download older copy', () => _downloadPortfolio(_syncLegacy,'StockPro-Older-Browser-Copy'));
+    action('Dismiss older copy notice', () => { _syncLegacy = null; _syncStatus(message); });
+  }
+}
+function _canEditPortfolio() {
+  if (!_syncBase || _syncLoading) {
+    showToast('Portfolio is not loaded yet. Retry load before editing.', true);
+    return false;
+  }
+  if (_syncBlocked) {
+    showToast('Sync paused. Download or reconcile the local copy before editing.', true);
+    return false;
+  }
+  return true;
+}
+function _refreshPortfolioViews() {
+  refreshOpenTrades();
+  const count = document.getElementById('wl-count');
+  if (count) count.textContent = Object.keys(wlGetAll()).length;
+  if (document.getElementById('page-watchlist')?.classList.contains('active')) loadWatchlist();
+  const btn = document.getElementById('wl-btn');
+  if (btn && currentSym) checkWatchlistStatus(currentSym,btn);
+}
+function wlGetAll() { return _copy(_syncDraft.watchlist); }
+function wlSave(wl) {
+  if (!_canEditPortfolio()) return false;
+  _syncDraft.watchlist = wl; _syncToServer(); return true;
+}
+function wlAdd(sym, info) { const wl = wlGetAll(); wl[sym] = {...info,sym,added:new Date().toLocaleDateString('en-IN')}; return wlSave(wl); }
+function wlRemove(sym) { const wl = wlGetAll(); delete wl[sym]; return wlSave(wl); }
+function wlHas(sym) { return Object.hasOwn(_syncDraft.watchlist,sym); }
+
+function tradesGetAll() { return _copy(_syncDraft.trades); }
+function tradesGet(sym) { return tradesGetAll()[sym] || []; }
+function tradesAdd(sym,t) {
+  if (!_canEditPortfolio()) return false;
+  const all = tradesGetAll(); all[sym] = [t,...(all[sym]||[])];
+  _syncDraft.trades = all; _syncToServer(); return true;
+}
+function tradesDel(sym,idx,expected) {
+  if (!_canEditPortfolio()) return false;
+  const all = tradesGetAll();
+  if (!all[sym] || idx < 0 || idx >= all[sym].length || (expected && !_same(all[sym][idx],expected))) {
+    showToast('Trade changed. Reopen the trade view and try again.', true); return false;
+  }
+  all[sym].splice(idx,1); if (!all[sym].length) delete all[sym];
+  _syncDraft.trades = all; _syncToServer(); return true;
+}
+function tradesFlat() { const flat=[]; for(const [sym,ts] of Object.entries(tradesGetAll())) ts.forEach((t,sourceIndex)=>flat.push({...t,sym,sourceIndex})); return flat.sort((a,b)=>(b.logged||'').localeCompare(a.logged||'')); }
+function notesGet(sym) { return _syncDraft.notes[sym] || ''; }
+function notesSave(sym,txt) {
+  if (!_canEditPortfolio()) return false;
+  _syncDraft.notes[sym] = txt; _syncToServer(); return true;
+}
+
+function _syncToServer() {
+  _rememberDraft();
+  _syncStatus('Saving portfolio changes…');
+  clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(_flushSync, 800);
+}
+async function _flushSync() {
+  clearTimeout(_syncTimer); _syncTimer = null;
+  if (_syncBusy || !_syncBase || _syncBlocked || _syncLoading) return;
+  const sent = _copy(_syncDraft), changes = _changesBetween(_syncBase,sent);
+  if (!changes.length) { _rememberDraft(); _syncStatus(); return; }
+  _syncBusy = true; _syncStatus('Saving portfolio changes…');
+  let success = false;
+  try {
+    const res = await fetch('/api/userdata', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({changes})});
+    if (res.status === 409) {
+      _syncBlocked = true;
+      const conflict = await res.json().catch(() => ({}));
+      if (conflict.code === 'account_changed') throw new Error('Account changed. Download your local copy before reloading or signing in.');
+      throw new Error('Sync conflict. Your local edits are kept; download or reconcile before continuing.');
+    }
+    if (!res.ok) throw new Error('Sync unavailable. Your local edits are kept; retry when connected.');
+    const result = await res.json();
+    if (!result.ok || !result.portfolio) throw new Error('Sync not confirmed. Retry without losing your local edits.');
+    const server = _asPortfolio(result.portfolio);
+    // Edits made while this save was in flight must be rebased from the sent
+    // snapshot, not from a newer server copy. Never silently overwrite a conflict.
+    const pending = _changesBetween(sent,_syncDraft);
+    const rebased = _applyChanges(server,pending);
+    if (!rebased) {
+      _syncBase = sent;
+      _syncBlocked = true;
+      throw new Error('A newer change conflicts with an edit still in this tab. Your local edits are kept.');
+    }
+    _syncBase = server; _syncDraft = rebased;
+    success = true;
+  } catch(e) {
+    _syncBlocked = true; _syncBusy = false; _rememberDraft();
+    _syncStatus(e.message || 'Sync unavailable. Your local edits are kept.');
+    showToast('Portfolio sync paused. Local edits kept.',true);
+  } finally {
+    _syncBusy = false;
+  }
+  if (success) {
+    _rememberDraft(); _refreshPortfolioViews();
+    if (_changesBetween(_syncBase,_syncDraft).length) _syncToServer();
+    else _syncStatus();
+  }
+}
+async function loadFromServer(discardDraft = false) {
+  if (_syncBusy || _syncLoading) return false;
+  if (_syncOwner !== getUserId()) {
+    _syncOwner = getUserId(); _syncBase = null; _syncDraft = _legacyPortfolio(); _syncBlocked = false;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(_draftKey()));
+      if (saved?.base && saved?.draft) {
+        _syncBase = _asPortfolio(saved.base); _syncDraft = _asPortfolio(saved.draft); _syncBlocked = true;
+      }
+    } catch (_) {}
+  }
+  // Never replace an unsaved working copy on an ordinary reload.
+  if (!discardDraft && _syncBase && _changesBetween(_syncBase,_syncDraft).length) {
+    _syncBlocked = true; _rememberDraft();
+    _syncStatus('Unsynced local changes were recovered. Retry sync or download before loading the server copy.');
+    return false;
+  }
+  clearTimeout(_syncTimer); _syncTimer = null;
+  _syncLoading = true;
+  try {
+    const res = await fetch('/api/userdata',{cache:'no-store'});
+    if (!res.ok) throw new Error('Account unavailable');
+    const data = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid account data');
+    const server = _asPortfolio(data), legacy = _legacyPortfolio();
+    if (_syncFields.some(key => Object.keys(legacy[key]).length) && !_same(legacy,server)) _syncLegacy = legacy;
+    _syncBase = server; _syncDraft = _copy(server); _syncBlocked = false;
+    _rememberDraft(); _syncStatus(); _refreshPortfolioViews(); return true;
+  } catch(e) {
+    _syncBlocked = true; _syncStatus('Could not load the latest portfolio. Your local copy is kept.');
+    return false;
+  } finally { _syncLoading = false; if (_syncBlocked) _syncStatus('Portfolio sync paused. Your local copy is kept.'); }
+}
+window.addEventListener('beforeunload', event => {
+  if (_syncBase && _changesBetween(_syncBase,_syncDraft).length) { event.preventDefault(); event.returnValue = ''; }
+});
 
 // ── Notes Tab ──────────────────────────────────
+let _renderedNoteValue = '', _renderedNoteTrades = [];
 function renderNotes() {
   const sym = currentSym;
   if (!sym) return;
 
   const note   = notesGet(sym);
   const trades = tradesGet(sym);
+  _renderedNoteValue = note; _renderedNoteTrades = trades;
 
   let html = `<div class="notes-area">
     <div class="section-hdr" style="margin-top:0">📝 My Notes — ${escHTML(sym)}</div>
@@ -1036,8 +1190,10 @@ function renderNotes() {
 function saveNote() {
   const sym  = currentSym;
   const note = document.getElementById('note-text').value;
-  notesSave(sym, note);
-  showToast('✅ Note saved!');
+  if (notesGet(sym) !== _renderedNoteValue) { showToast('Note changed. Copy your text and reopen Notes before saving.',true); return; }
+  if (!notesSave(sym, note)) return;
+  _renderedNoteValue = note;
+  showToast('Note saved locally · syncing');
 }
 
 function tradeDateIST() {
@@ -1060,20 +1216,20 @@ function addTrade() {
     showToast('Date check karo. Qty positive whole number aur price zero se zyada hona chahiye.', true);
     return;
   }
-  tradesAdd(sym, {
+  if (!tradesAdd(sym, {
     date, type,
     qty:    Number(qty),
     price:  parseFloat(price),
     logged: new Date().toISOString()
-  });
+  })) return;
   refreshOpenTrades();
-  showToast('✅ Trade added!');
+  showToast('Trade added locally · syncing');
   renderNotes();
 }
 
 function deleteTrade(idx) {
   if (!confirm('Trade delete karein?')) return;
-  tradesDel(currentSym, idx);
+  if (!tradesDel(currentSym, idx, _renderedNoteTrades[idx])) return;
   refreshOpenTrades();
   renderNotes();
 }
@@ -1090,11 +1246,11 @@ function toggleWatchlist() {
   if (!sym) return;
   const btn = document.getElementById('wl-btn');
   if (wlHas(sym)) {
-    wlRemove(sym);
+    if (!wlRemove(sym)) return;
     btn.textContent = '⭐ Watchlist'; btn.classList.remove('saved');
     showToast('Watchlist se remove kiya');
   } else {
-    wlAdd(sym, {name: data?.name||sym, price: data?.current_price, sector: data?.sector||''});
+    if (!wlAdd(sym, {name: data?.name||sym, price: data?.current_price, sector: data?.sector||''})) return;
     btn.textContent = '★ Saved'; btn.classList.add('saved');
     showToast('⭐ Watchlist mein add kiya!');
   }
@@ -1180,7 +1336,7 @@ function drawSparkline(canvas, prices) {
 }
 
 function removeWatchlist(sym) {
-  wlRemove(sym);
+  if (!wlRemove(sym)) return;
   loadWatchlist();
   showToast('Watchlist se hataya');
 }
@@ -1189,11 +1345,13 @@ function refreshWatchlist() { loadWatchlist(); }
 
 // ── Trade Log (Home Tab) ───────────────────────
 function exportPortfolio() {
-  const snapshot = {watchlist:wlGetAll(), trades:tradesGetAll(), notes:lsGet(_cacheKey('notes_v1'), {})};
+  _downloadPortfolio(_syncDraft,'StockPro-Portfolio-Backup');
+}
+function _downloadPortfolio(snapshot, prefix) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)], {type:'application/json'}));
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'StockPro-Portfolio-Backup-' + tradeDateIST() + '.json';
+  a.download = prefix + '-' + tradeDateIST() + '.json';
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
@@ -1202,6 +1360,10 @@ async function restorePortfolio(input) {
   const file = input.files[0];
   if (!file) return;
   input.value = '';
+  if (!_canEditPortfolio() || _syncBusy || _changesBetween(_syncBase,_syncDraft).length) {
+    showToast('Finish portfolio sync before restoring a backup.',true); return;
+  }
+  _syncLoading = true;
   try {
     const snapshot = JSON.parse(await file.text());
     if (Object.keys(snapshot).sort().join(',') !== 'notes,trades,watchlist') {
@@ -1212,12 +1374,14 @@ async function restorePortfolio(input) {
     });
     const result = await res.json();
     if (!res.ok || !result.ok) throw new Error(result.error || 'Restore failed');
-    await loadFromServer();
+    _syncLoading = false;
+    const loaded = await loadFromServer(true);
+    if (!loaded) throw new Error('Restore succeeded, but the server copy could not be loaded. Retry load.');
     refreshOpenTrades();
     showToast('Restored · ' + result.watchlist + ' watchlist items · ' + result.trades + ' trades');
   } catch(e) {
     showToast(e instanceof SyntaxError ? 'Valid JSON backup select karo.' : e.message, true);
-  }
+  } finally { _syncLoading = false; }
 }
 
 function renderTradeLog() {
@@ -1279,8 +1443,8 @@ function renderTradeLog() {
     if (button.dataset.remove !== undefined) {
       const t = trades[Number(button.dataset.remove)];
       if (confirm(t.sym + ' · ' + t.type + ' ' + t.qty + ' — trade delete karein?')) {
-        tradesDel(t.sym, t.sourceIndex);
-        renderTradeLog();
+        const {sym,sourceIndex,...expected} = t;
+        if (tradesDel(sym,sourceIndex,expected)) renderTradeLog();
       }
     }
   });

@@ -11,6 +11,8 @@ rows=[dict(name='NIFTY '+name,cat=kind,chg=val,last=n) for name,kind,val,n in [(
 def trade(typ,q,p,d):return dict(type=typ,price=p,qty=q,date='2026-01-0'+str(d))
 data={'/api/me':dict(logged_in=True,name='Demo',email='demo@example.invalid'),'/api/indices':rows,'/api/userdata':dict(trades={'TCS':[trade('SELL',2,3200,2),trade('BUY',5,3400,1)],'RELIANCE':[trade('BUY',10,1420,1)],'INFY':[trade('SELL',10,1500,2),trade('BUY',10,1460,1)]}),'/api/live/TCS':dict(ltp=3200,change=-10),'/api/live/RELIANCE':dict(ltp=1440,change=2),'/api/index-stocks':[{'symbol':'TCS','ltp':3200,'chg':0.5}],'/api/trade_alerts':[]}
 calls=[]
+portfolio_fixture = data["/api/userdata"]
+portfolio_state = None
 def mock(route):
     url=urllib.parse.urlparse(route.request.url)
     path=url.path
@@ -18,10 +20,20 @@ def mock(route):
     if path in screens: return route.fulfill(body=screens[path],content_type='text/html')
     if path.startswith('/static/'):return route.fulfill(path=root/path[1:])
     calls.append(path)
+    if path == '/api/userdata':
+        if route.request.method == 'POST':
+            for change in route.request.post_data_json['changes']:
+                group = portfolio_state.setdefault(change['collection'], {})
+                if change['after'] is None: group.pop(change['symbol'],None)
+                else: group[change['symbol']] = change['after']
+            return route.fulfill(json={'ok':True,'portfolio':portfolio_state})
+        return route.fulfill(json=portfolio_state)
     return route.fulfill(json=data.get(path,{}))
 with sync_playwright() as p:
     b=p.chromium.launch(executable_path=os.environ.get('TEST_CHROMIUM'))
     for width in [1366,390,320,768]:
+        import copy
+        portfolio_state = copy.deepcopy(portfolio_fixture)
         page=b.new_page(viewport=dict(width=width,height=900))
         page.set_default_timeout(3500)
         page.route('**/*',mock)

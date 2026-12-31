@@ -952,7 +952,7 @@ def _fetch_ipo_data_internal():
 # AUTH SYSTEM — Email + Password
 # ══════════════════════════════════════════════════════════════════════════════
 
-from stockpro_db import AccountStore, StorageUnavailable, Conflict
+from stockpro_db import AccountStore, StorageUnavailable, Conflict, Portfolio
 _DATABASE_URL = os.environ.get('STOCKPRO_DATABASE_URL', '').strip()
 if os.environ.get('RENDER') and not _DATABASE_URL:
     raise RuntimeError('Set STOCKPRO_DATABASE_URL before deploying on Render')
@@ -1075,18 +1075,38 @@ def _account_id():
         abort(401)
     return uid
 
+# JSON fallback uses the same compare-and-save contract as Postgres.
+# The local app runs in one process; serialize its HTTP and alert-worker writes.
+_local_portfolio_lock = threading.RLock()
+
+def _local_revision(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+def _load_local_portfolio(path):
+    with _local_portfolio_lock:
+        record = read_json(path)
+        return Portfolio(record or {'watchlist': {}, 'notes': {}, 'trades': {}},
+                         _local_revision(record))
+
+def _save_local_portfolio(path, data):
+    with _local_portfolio_lock:
+        if _local_revision(read_json(path)) != data.revision:
+            raise Conflict()
+        write_json(path, data)
+        data.revision = _local_revision(data)
+
 def _user_data():
     uid = _account_id()
     if _accounts:
         return _accounts.load(uid)
-    return read_json(portfolio_path(DATA_DIR, uid)) or {'watchlist': {}, 'notes': {}, 'trades': {}}
+    return _load_local_portfolio(portfolio_path(DATA_DIR, uid))
 
 def _save_user_data(data):
     uid = _account_id()
     if _accounts:
         _accounts.save(uid, data)
     else:
-        write_json(portfolio_path(DATA_DIR, uid), data)
+        _save_local_portfolio(portfolio_path(DATA_DIR, uid), data)
 
 # ═══════════════════ ROUTES ═══════════════════════════════════════════════════
 
@@ -2446,8 +2466,8 @@ def _alert_prices(syms):
 def _check_alerts_once():
     """Sab users ke active alerts check karo. Hit hone par mark + Telegram. Kitne fire hue wo return karta hai."""
     files = _accounts.alert_owners() if _accounts else DATA_DIR.glob('userdata_*.json')
-    load = _accounts.load if _accounts else read_json
-    save = _accounts.save if _accounts else write_json
+    load = _accounts.load if _accounts else _load_local_portfolio
+    save = _accounts.save if _accounts else _save_local_portfolio
     pending, syms = {}, set()
     for p in files:
         try:
@@ -2632,24 +2652,86 @@ def api_trade_alerts_trigger(alert_id):
 @_login_required
 def api_userdata_get():
     """Get all user data for sync"""
-    return jsonify(_user_data())
+    if request.headers.get('X-User-ID', _account_id()) != _account_id():
+        return jsonify(error='Account changed. Reload this tab.'), 409
+    response = jsonify(_user_data())
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+_PORTFOLIO_COLLECTIONS = ('trades', 'watchlist', 'notes')
+
+def _browser_portfolio(record):
+    return {key: record.get(key, {}) for key in _PORTFOLIO_COLLECTIONS}
 
 @app.route('/api/userdata', methods=['POST'])
 @_login_required
 def api_userdata_set():
-    """Sync browser-owned fields without erasing server-managed alerts."""
-    body = request.get_json(silent=True) or {}
-    if body:
+    """Apply only intended symbol edits; reject changes based on stale values."""
+    if request.headers.get('X-User-ID', _account_id()) != _account_id():
+        return jsonify(error='Account changed. Reload this tab.', code='account_changed'), 409
+    body = request.get_json(silent=True)
+    # Old browser versions sent complete collections. Fail closed after upgrade.
+    if not isinstance(body, dict) or set(body) != {'changes'}:
+        return jsonify(error='Update required. Download your local backup, then reload this tab.',
+                       code='upgrade_required'), 409
+    changes = body['changes']
+    if not isinstance(changes, list) or not changes:
+        return jsonify(error='Invalid portfolio changes'), 400
+    seen = set()
+    for change in changes:
+        if not isinstance(change, dict) or set(change) != {'collection', 'symbol', 'before', 'after'}:
+            return jsonify(error='Invalid portfolio change'), 400
+        key, sym = change['collection'], change['symbol']
+        if not isinstance(key, str) or key not in _PORTFOLIO_COLLECTIONS or not isinstance(sym, str):
+            return jsonify(error='Invalid portfolio change'), 400
+        if not re.fullmatch(r'[a-zA-Z0-9&.+_-]{1,64}', sym) or sym in ('__proto__', 'prototype', 'constructor'):
+            return jsonify(error='Invalid symbol'), 400
+        if (key, sym) in seen:
+            return jsonify(error='Duplicate portfolio change'), 400
+        seen.add((key, sym))
+        if change['after'] is not None:
+            sample = {k: {} for k in _PORTFOLIO_COLLECTIONS}
+            sample[key][sym] = change['after']
+            if not valid_portfolio(sample):
+                return jsonify(error='Invalid portfolio value'), 400
+
+    # Postgres (and the local fallback) atomically compare the storage revision.
+    # Retrying an overlapping write is safe only with the ORIGINAL preconditions.
+    for attempt in range(2):
         record = _user_data()
-        for key in ('trades', 'watchlist', 'notes'):
-            if key in body and isinstance(body[key], dict):
-                record[key] = body[key]
-        _save_user_data(record)
-    return jsonify({'ok': True})
+        conflicts = []
+        for change in changes:
+            key, sym = change['collection'], change['symbol']
+            current = record.get(key, {}).get(sym)
+            if current != change['before'] and current != change['after']:
+                conflicts.append({'collection': key, 'symbol': sym})
+        if conflicts:
+            return jsonify(error='This edit conflicts with changes on another device.',
+                           code='stale_edit', conflicts=conflicts), 409
+        changed = False
+        for change in changes:
+            key, sym, after = change['collection'], change['symbol'], change['after']
+            collection = record.setdefault(key, {})
+            if collection.get(sym) != after:
+                changed = True
+                if after is None:
+                    collection.pop(sym, None)
+                else:
+                    collection[sym] = after
+        try:
+            if changed:
+                _save_user_data(record)
+            return jsonify(ok=True, portfolio=_browser_portfolio(record))
+        except Conflict:
+            if attempt == 1:
+                return jsonify(error='Portfolio changed during sync. Retry your local edit.',
+                               code='retry_conflict'), 409
 
 @app.route('/api/portfolio/restore', methods=['POST'])
 @_login_required
 def restore_portfolio():
+    if request.headers.get('X-User-ID', _account_id()) != _account_id():
+        return jsonify(error='Account changed. Reload this tab.'), 409
     data = request.get_json(silent=True)
     if not valid_portfolio(data):
         return jsonify(error='Backup format check karo.'), 400
